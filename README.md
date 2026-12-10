@@ -11,6 +11,12 @@ A playable, real-time multiplayer 2D MMORPG inspired by **Ragnarok Online**, sta
   - **Tier 3 — Crystal Cavern (`pay_dun01`, Lv 12–19)**: Spore Chickshroom, Crystal Golemlet, Shadow Batling, **Arch-Slime Marin [Mini-Boss]** + Scout Pebble
   - **Tier 4 — Sograt Amber Dunes (`moc_fild07`, Lv 19–26)**: Sand Peco-Pup, Cactus Muka, Desert Scorpion, **Pharaoh Egg-Sphinx [MVP]** + Nomad Sunny
   - **Tier 5 — Glast Eggheim Citadel (`gl_chyard`, Lv 26–35+)**: Cursed Egg Knight, Wraith Chick, Abyssal Chimera, **Emperor Bapho-Chick [ENDGAME MVP]** + Paladin Vesper
+  - **Endless Tower (`e_tower`, 1F–20F Boss Rush)**: Climb 20 escalating waves solo or co-op for exclusive headgears (*Sakura Blossom Crown* at 10F, *Celestial Angel Halo* at 20F) and global **🏆 Leaderboard** ranks!
+- **Cute Progression, Pets & Polish**:
+  - **Cute Pet Companions**: Adopt *Bouncy Poring*, *Clover Bunny*, *Twilight Batling*, or *Mini King Eggy* — they follow live behind you with cute bubbles & passive stat buffs!
+  - **Visual Headgears**: Equipped crowns, halos, horns, and Poring hats render live atop your chick across multiplayer!
+  - **Skill Tree & 4 Passives**: Spend Skill Points to level active skills (`Lv 1–5`) and passives (*HP Mastery*, *Arcane Flow*, *Owl's Eye*, *Double Strike*)!
+  - **Biome BGM & Mobile Controls**: Looping WebAudio fantasy music per zone (`🎵` toggle), optional **PIN Protection** for public servers, and full **Mobile Touch Controls** (virtual thumbstick + `ATK`/`Skill`/`Loot` pad)!
 - **Ragnarok Game Ecosystem**:
   - **7 Elements** (`Neutral`, `Water`, `Earth`, `Fire`, `Wind`, `Holy`, `Shadow`) with authentic weakness multipliers (`1.5x`–`1.6x`)
   - **Blacksmith Refining (`+1` to `+10`)**: Safe `+1..+4` (100%), `-1` safe-fail on `+5..+10` (never destroys gear!), glowing player aura at `+5/+7+`

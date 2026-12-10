@@ -48,9 +48,9 @@ io.on('connection', (socket) => {
     socket.join(`map:${nextMap}`);
   };
 
-  socket.on('player:join', (payload: { name: string; starterJob?: JobId }) => {
-    const rp = world.addPlayer(socket.id, payload?.name || 'TamagoChick', payload?.starterJob || 'novice');
-    syncRoom(rp.state.mapId);
+  socket.on('player:join', (payload: { name: string; starterJob?: JobId; pin?: string }) => {
+    const rp = world.addPlayer(socket.id, payload?.name || 'TamagoChick', payload?.starterJob || 'novice', payload?.pin);
+    if (rp) syncRoom(rp.state.mapId);
   });
 
   socket.on('player:move_to', (payload: { x: number; y: number }) => {
@@ -79,6 +79,26 @@ io.on('connection', (socket) => {
 
   socket.on('player:stat_up', (payload: { stat: StatKey }) => {
     world.handleStatUp(socket.id, payload.stat);
+  });
+
+  socket.on('player:skill_up', (payload: { skillId: string }) => {
+    world.handleSkillUp(socket.id, payload.skillId);
+  });
+
+  socket.on('player:set_pet', (payload: { petId: string | null }) => {
+    world.handleSetPet(socket.id, payload.petId ?? null);
+  });
+
+  socket.on('player:set_pin', (payload: { pin: string }) => {
+    world.handleSetPin(socket.id, payload.pin ?? '');
+  });
+
+  socket.on('tower:action', (payload: { action: 'next' | 'restart' | 'jump'; floor?: number }) => {
+    world.handleTowerAction(socket.id, payload.action, payload.floor);
+  });
+
+  socket.on('leaderboard:request', () => {
+    socket.emit('world:leaderboard', world.getLeaderboard());
   });
 
   socket.on('player:use_item', (payload: { itemId: string }) => {

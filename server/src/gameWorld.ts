@@ -7,11 +7,15 @@ import {
   getJobExpForNextLevel,
   getRefineCost,
   getRefineSuccessRate,
+  getSkillEffectiveCooldown,
+  getSkillEffectiveMultiplier,
   getStatUpgradeCost,
+  getTowerFloorDef,
   ITEMS,
   JOBS,
   MAPS,
   MONSTERS,
+  PETS,
   QUESTS,
   SCOUT_SHOP_STOCK,
   SHOP_STOCK,
@@ -25,12 +29,15 @@ import {
   type EquipSlot,
   type GroundLoot,
   type JobId,
+  type LeaderboardEntry,
   type MapId,
   type MonsterId,
   type MonsterInstance,
+  type PetId,
   type PlayerState,
   type PublicPlayer,
   type StatKey,
+  type TowerStatePayload,
 } from '@tamago/shared';
 import type { CharacterStore } from './store';
 
@@ -112,6 +119,9 @@ export class GameWorld {
   private tickHandle: NodeJS.Timeout | null = null;
   private lastTickTime = Date.now();
   private tickCount = 0;
+  private towerFloor = 1;
+  private towerCleared = false;
+  private towerActive = false;
 
   constructor(
     private store: CharacterStore,
@@ -215,13 +225,125 @@ export class GameWorld {
       hp: p.hp,
       maxHp: p.derived.maxHp,
       weaponRefine: p.equipmentRefines?.weapon ?? 0,
+      headgearId: p.equipment.headgear,
+      activePetId: p.activePetId ?? null,
       castingSkillId: p.castingSkillId,
       castEndTime: p.castEndTime,
       buffs: p.buffs,
     };
   }
 
-  public addPlayer(socketId: string, name: string, starterJob: JobId): RuntimePlayer {
+  public getTowerState(): TowerStatePayload {
+    const def = getTowerFloorDef(this.towerFloor);
+    let rem = 0;
+    for (const m of this.monsters.values()) {
+      if (m.mapId === 'endless_tower' && m.state !== 'dead') rem++;
+    }
+    return {
+      floor: this.towerFloor,
+      title: def.title,
+      isBossFloor: def.isBossFloor,
+      remainingMobs: rem,
+      cleared: this.towerCleared,
+    };
+  }
+
+  public getLeaderboard(): LeaderboardEntry[] {
+    return this.store.getLeaderboard();
+  }
+
+  private spawnTowerFloor(floor: number): void {
+    // Clear existing tower mobs
+    for (const [uid, m] of this.monsters.entries()) {
+      if (m.mapId === 'endless_tower') this.monsters.delete(uid);
+    }
+    this.towerFloor = Math.max(1, Math.min(20, floor));
+    this.towerCleared = false;
+    this.towerActive = true;
+    const def = getTowerFloorDef(this.towerFloor);
+    let idx = 0;
+    for (const group of def.mobs) {
+      const mDef = MONSTERS[group.defId];
+      if (!mDef) continue;
+      for (let i = 0; i < group.count; i++) {
+        idx++;
+        const uid = `tower_f${this.towerFloor}_${group.defId}_${idx}`;
+        const sx = 280 + Math.random() * 640;
+        const sy = 210 + Math.random() * 380;
+        // Scale tower mob stats smoothly with floor!
+        const floorMult = 1 + (this.towerFloor - 1) * 0.08;
+        const scaledHp = Math.floor(mDef.maxHp * floorMult);
+        this.monsters.set(uid, {
+          uid,
+          defId: group.defId,
+          name: `${mDef.name} [${this.towerFloor}F]`,
+          level: Math.max(mDef.level, this.towerFloor + 1),
+          element: mDef.element,
+          mapId: 'endless_tower',
+          x: sx,
+          y: sy,
+          hp: scaledHp,
+          maxHp: scaledHp,
+          flipX: Math.random() < 0.5,
+          isMvp: mDef.isMvp,
+          isMiniBoss: mDef.isMiniBoss,
+          state: 'idle',
+          targetPlayerId: null,
+          spawnX: sx,
+          spawnY: sy,
+          minX: 160,
+          maxX: 1040,
+          minY: 160,
+          maxY: 740,
+          wanderTargetX: sx,
+          wanderTargetY: sy,
+          nextWanderTime: Date.now() + 800,
+          lastAttackTime: 0,
+          lastTelegraphTime: 0,
+          pendingTelegraph: null,
+          summonedAdds: false,
+          isTemporaryAdd: true,
+          respawnAt: 0,
+        });
+      }
+    }
+    this.cb.emitToMap('endless_tower', 'tower:state', this.getTowerState());
+  }
+
+  public handleTowerAction(socketId: string, action: 'next' | 'restart' | 'jump', floor?: number): void {
+    const rp = this.players.get(socketId);
+    if (!rp || rp.state.mapId !== 'endless_tower') return;
+    if (action === 'restart') {
+      this.spawnTowerFloor(1);
+      this.sendNotice(rp, '🏆 Endless Tower reset to Floor 1F! Good luck!');
+    } else if (action === 'next') {
+      if (!this.towerCleared) {
+        this.sendNotice(rp, 'Defeat all remaining monsters on this floor first!');
+        return;
+      }
+      const nextFloor = this.towerFloor >= 20 ? 1 : this.towerFloor + 1;
+      this.spawnTowerFloor(nextFloor);
+      this.cb.emitToMap('endless_tower', 'chat:message', {
+        id: crypto.randomUUID().slice(0, 8),
+        channel: 'system',
+        senderName: 'Endless Tower',
+        text: `⚔️ Floor ${nextFloor}F (${getTowerFloorDef(nextFloor).title}) has begun!`,
+        timestamp: Date.now(),
+      } satisfies ChatMessage);
+    } else if (action === 'jump' && floor) {
+      const maxAllowed = Math.min(20, Math.max(1, rp.state.highestTowerFloor + 1));
+      const targetFloor = Math.max(1, Math.min(maxAllowed, floor));
+      this.spawnTowerFloor(targetFloor);
+    }
+  }
+
+  public addPlayer(socketId: string, name: string, starterJob: JobId, pin?: string): RuntimePlayer | null {
+    const auth = this.store.verifyOrRegisterPin(name, pin);
+    if (!auth.ok) {
+      this.cb.emitToSocket(socketId, 'auth:error', { message: auth.error });
+      return null;
+    }
+
     const cleanKey = (name.trim().slice(0, 18) || 'TamagoChick').toLowerCase();
     for (const [sid, rp] of this.players.entries()) {
       if (rp.state.id === cleanKey) {
@@ -275,6 +397,10 @@ export class GameWorld {
       loots: this.getLootsOnMap(mapId),
     });
     this.cb.emitToSocket(rp.socketId, 'world:boss_status', this.getBossStatuses());
+    this.cb.emitToSocket(rp.socketId, 'world:leaderboard', this.getLeaderboard());
+    if (mapId === 'endless_tower') {
+      this.cb.emitToSocket(rp.socketId, 'tower:state', this.getTowerState());
+    }
   }
 
   public getPublicPlayersOnMap(mapId: MapId): PublicPlayer[] {
@@ -378,7 +504,7 @@ export class GameWorld {
     const rp = this.players.get(socketId);
     if (!rp || rp.state.hp <= 0) return;
     const skill = SKILLS[skillId];
-    if (!skill) return;
+    if (!skill || skill.isPassive) return;
     if (!rp.state.learnedSkills[skillId]) {
       this.sendNotice(rp, `You haven't learned ${skill.name} yet.`);
       return;
@@ -455,17 +581,20 @@ export class GameWorld {
     if (rp.state.sp < skill.spCost) return;
     if (skill.zenyCost && rp.state.zeny < skill.zenyCost) return;
 
+    const skillLv = rp.state.learnedSkills[skillId] ?? 1;
+    const effMult = getSkillEffectiveMultiplier(skill, skillLv);
+    const effCd = getSkillEffectiveCooldown(skill, skillLv);
+
     rp.state.sp -= skill.spCost;
     if (skill.zenyCost) rp.state.zeny -= skill.zenyCost;
-    rp.skillCooldowns[skillId] = now + skill.cooldownMs;
+    rp.skillCooldowns[skillId] = now + effCd;
     rp.pendingCast = null;
     rp.state.castingSkillId = null;
     rp.state.castEndTime = 0;
 
     if (skill.isHeal) {
       const healAmount = Math.floor(
-        (rp.state.baseLv * 10 + rp.state.stats.int * 7 + rp.state.derived.matk * 1.5 + 32) *
-          skill.powerMultiplier,
+        (rp.state.baseLv * 10 + rp.state.stats.int * 7 + rp.state.derived.matk * 1.5 + 32) * effMult,
       );
       rp.state.hp = Math.min(rp.state.derived.maxHp, rp.state.hp + healAmount);
       this.emitCombatEvent({
@@ -546,7 +675,7 @@ export class GameWorld {
     });
 
     for (const target of hitTargets) {
-      this.applyPlayerDamageToMonster(rp, target, skill.powerMultiplier, skill.isMagic, skill.element, skill.vfx);
+      this.applyPlayerDamageToMonster(rp, target, effMult, skill.isMagic, skill.element, skill.vfx);
     }
 
     this.syncSelf(rp);
@@ -720,8 +849,9 @@ export class GameWorld {
 
     this.updateKillQuests(killer, monster.defId);
 
-    // Spawn Zeny drop
-    const zeny = def.zenyMin + Math.floor(Math.random() * (def.zenyMax - def.zenyMin + 1));
+    // Spawn Zeny drop (boosted by Bouncy Poring Pet!)
+    const rawZeny = def.zenyMin + Math.floor(Math.random() * (def.zenyMax - def.zenyMin + 1));
+    const zeny = Math.floor(rawZeny * (1 + (killer.state.derived.zenyBonusPct ?? 0) / 100));
     this.spawnLoot(monster.mapId, monster.x + (Math.random() * 36 - 18), monster.y + (Math.random() * 28 - 14), {
       zeny,
       label: `${zeny}z`,
@@ -771,8 +901,56 @@ export class GameWorld {
       this.cb.emitAll('world:boss_status', this.getBossStatuses());
     }
 
+    // Check Endless Tower wave clear!
+    if (monster.mapId === 'endless_tower') {
+      const ts = this.getTowerState();
+      if (ts.remainingMobs === 0 && !this.towerCleared) {
+        this.handleTowerFloorCleared();
+      } else {
+        this.cb.emitToMap('endless_tower', 'tower:state', ts);
+      }
+    }
+
     this.store.savePlayer(killer.state);
     this.syncSelf(killer);
+  }
+
+  private handleTowerFloorCleared(): void {
+    this.towerCleared = true;
+    const fDef = getTowerFloorDef(this.towerFloor);
+    for (const rp of this.players.values()) {
+      if (rp.state.mapId !== 'endless_tower' || rp.state.hp <= 0) continue;
+      rp.state.zeny += fDef.rewardZeny;
+      this.grantExp(rp, fDef.rewardExp, Math.floor(fDef.rewardExp * 0.8));
+      if (fDef.rewardItem) {
+        this.addItemToInventory(rp.state, fDef.rewardItem.itemId, fDef.rewardItem.quantity);
+      }
+      if (this.towerFloor > rp.state.highestTowerFloor) {
+        rp.state.highestTowerFloor = this.towerFloor;
+      }
+      this.emitCombatEvent({
+        type: 'levelup',
+        mapId: 'endless_tower',
+        targetId: rp.state.id,
+        x: rp.state.x,
+        y: rp.state.y,
+        label: `🏆 ${this.towerFloor}F CLEARED!`,
+        isPlayerTarget: true,
+      });
+      this.sendNotice(
+        rp,
+        `🏆 Floor ${this.towerFloor}F Cleared! +${fDef.rewardExp} EXP, +${fDef.rewardZeny}z${
+          fDef.rewardItem ? ` & ${fDef.rewardItem.quantity}x ${ITEMS[fDef.rewardItem.itemId]?.name}!` : '!'
+        }`,
+      );
+      this.store.savePlayer(rp.state);
+      this.syncSelf(rp);
+    }
+    if (fDef.isBossFloor) {
+      this.broadcastSystem(`🏆 Endless Tower Floor ${this.towerFloor}F (${fDef.title}) has been conquered!`);
+    }
+    this.cb.emitToMap('endless_tower', 'tower:state', this.getTowerState());
+    this.cb.emitAll('world:leaderboard', this.getLeaderboard());
   }
 
   private updateKillQuests(rp: RuntimePlayer, killedDefId: MonsterId): void {
@@ -930,6 +1108,47 @@ export class GameWorld {
     this.syncSelf(rp);
   }
 
+  public handleSkillUp(socketId: string, skillId: string): void {
+    const rp = this.players.get(socketId);
+    if (!rp) return;
+    const sk = SKILLS[skillId];
+    if (!sk) return;
+    if (sk.job !== rp.state.job && sk.job !== 'novice') return;
+    const curLv = rp.state.learnedSkills[skillId] ?? 0;
+    const maxLv = sk.maxLevel ?? 5;
+    if (curLv >= maxLv || rp.state.skillPoints < 1) return;
+    rp.state.skillPoints -= 1;
+    rp.state.learnedSkills[skillId] = curLv + 1;
+    this.recomputeStats(rp);
+    this.sendNotice(rp, `✨ Upgraded ${sk.name} to Lv.${curLv + 1}!`);
+    this.store.savePlayer(rp.state);
+    this.syncSelf(rp);
+  }
+
+  public handleSetPet(socketId: string, petId: string | null): void {
+    const rp = this.players.get(socketId);
+    if (!rp) return;
+    if (petId === null) {
+      rp.state.activePetId = null;
+      this.recomputeStats(rp);
+      this.sendNotice(rp, '🐾 Pet returned to cozy rest.');
+    } else if (rp.state.ownedPets.includes(petId) && PETS[petId as PetId]) {
+      rp.state.activePetId = petId;
+      this.recomputeStats(rp);
+      this.sendNotice(rp, `🐾 ${PETS[petId as PetId].name} is now following you!`);
+    }
+    this.store.savePlayer(rp.state);
+    this.syncSelf(rp);
+  }
+
+  public handleSetPin(socketId: string, rawPin: string): void {
+    const rp = this.players.get(socketId);
+    if (!rp) return;
+    const res = this.store.setPinForCharacter(rp.state.id, rawPin);
+    this.sendNotice(rp, res.message);
+    this.syncSelf(rp);
+  }
+
   public handleUseItem(socketId: string, itemId: string): void {
     const rp = this.players.get(socketId);
     if (!rp || rp.state.hp <= 0) return;
@@ -941,6 +1160,34 @@ export class GameWorld {
 
     if (item.category === 'equipment' && item.slot) {
       this.equipItem(rp, itemId);
+      return;
+    }
+
+    if (item.category === 'tame' && item.tamePetId && PETS[item.tamePetId as PetId]) {
+      const petId = item.tamePetId as PetId;
+      if (rp.state.ownedPets.includes(petId)) {
+        rp.state.activePetId = petId;
+        this.recomputeStats(rp);
+        this.sendNotice(rp, `🐾 You already adopted ${PETS[petId].name}! Summoned it beside you!`);
+        this.syncSelf(rp);
+        return;
+      }
+      this.consumeItem(rp.state, itemId, 1);
+      rp.state.ownedPets.push(petId);
+      rp.state.activePetId = petId;
+      this.recomputeStats(rp);
+      this.emitCombatEvent({
+        type: 'levelup',
+        mapId: rp.state.mapId,
+        targetId: rp.state.id,
+        x: rp.state.x,
+        y: rp.state.y,
+        label: `🐾 ADOPTED ${PETS[petId].name}!`,
+        isPlayerTarget: true,
+      });
+      this.sendNotice(rp, `🐾 Adopted ${PETS[petId].name}! (${PETS[petId].summary})`);
+      this.store.savePlayer(rp.state);
+      this.syncSelf(rp);
       return;
     }
 
@@ -1425,6 +1672,11 @@ export class GameWorld {
     }
     this.refreshCollectAndExploreQuests(rp.state);
 
+    // If entering Endless Tower and no floor active yet, start Floor 1F!
+    if (targetMapId === 'endless_tower' && !this.towerActive) {
+      this.spawnTowerFloor(1);
+    }
+
     this.store.savePlayer(rp.state);
     this.cb.emitToSocket(rp.socketId, 'world:map_changed', {
       self: rp.state,
@@ -1433,6 +1685,10 @@ export class GameWorld {
       loots: this.getLootsOnMap(targetMapId),
     });
     this.cb.emitToSocket(rp.socketId, 'world:boss_status', this.getBossStatuses());
+    this.cb.emitToSocket(rp.socketId, 'world:leaderboard', this.getLeaderboard());
+    if (targetMapId === 'endless_tower') {
+      this.cb.emitToSocket(rp.socketId, 'tower:state', this.getTowerState());
+    }
   }
 
   private getItemCount(state: PlayerState, itemId: string): number {
@@ -1468,6 +1724,8 @@ export class GameWorld {
       Date.now(),
       rp.state.equipmentRefines,
       rp.state.equipmentCards,
+      rp.state.learnedSkills,
+      rp.state.activePetId,
     );
     rp.state.hp = Math.min(rp.state.hp, rp.state.derived.maxHp);
     rp.state.sp = Math.min(rp.state.sp, rp.state.derived.maxSp);
@@ -1541,19 +1799,21 @@ export class GameWorld {
         continue;
       }
 
-      // Natural HP/SP regen
+      // Natural HP/SP regen (boosted by Sit, Town Safe Zone & HP Mastery / Arcane Flow Passives!)
       const regenInterval = s.sitting ? 1400 : 3200;
       if (now - rp.lastRegenTime >= regenInterval) {
         rp.lastRegenTime = now;
         const map = MAPS[s.mapId];
         const mult = (s.sitting ? 3 : 1) * (map.safeZone ? 2 : 1);
+        const hpPassBonus = 1 + (s.learnedSkills.passive_hp_regen ?? 0) * 0.2;
+        const spPassBonus = 1 + (s.learnedSkills.passive_sp_regen ?? 0) * 0.25;
         let changed = false;
         if (s.hp < s.derived.maxHp) {
-          s.hp = Math.min(s.derived.maxHp, s.hp + Math.max(4, Math.floor(s.derived.maxHp * 0.03 * mult)));
+          s.hp = Math.min(s.derived.maxHp, s.hp + Math.max(4, Math.floor(s.derived.maxHp * 0.03 * mult * hpPassBonus)));
           changed = true;
         }
         if (s.sp < s.derived.maxSp) {
-          s.sp = Math.min(s.derived.maxSp, s.sp + Math.max(3, Math.floor(s.derived.maxSp * 0.04 * mult)));
+          s.sp = Math.min(s.derived.maxSp, s.sp + Math.max(3, Math.floor(s.derived.maxSp * 0.04 * mult * spPassBonus)));
           changed = true;
         }
         if (changed) this.syncSelf(rp);
@@ -1591,7 +1851,19 @@ export class GameWorld {
                     : s.job === 'acolyte'
                       ? 'holy'
                       : 'slash';
-              this.applyPlayerDamageToMonster(rp, target, 1.0, isCaster, autoEl, vfx);
+              const isDouble = Math.random() * 100 < (s.derived.doubleAttackChance ?? 0);
+              this.applyPlayerDamageToMonster(rp, target, isDouble ? 1.75 : 1.0, isCaster, autoEl, vfx);
+              if (isDouble) {
+                this.emitCombatEvent({
+                  type: 'skill',
+                  mapId: s.mapId,
+                  sourceId: s.id,
+                  x: target.x,
+                  y: target.y,
+                  label: '⚡ DOUBLE!',
+                  vfx: 'slash',
+                });
+              }
             }
           } else {
             s.targetX = target.x;

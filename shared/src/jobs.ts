@@ -10,6 +10,7 @@ import type {
   SkillDef,
 } from './types';
 import { ITEMS } from './items';
+import { PETS, type PetId } from './pets';
 
 export const ELEMENT_META: Record<ElementType, { label: string; icon: string; color: string }> = {
   neutral: { label: 'Neutral', icon: '⚪', color: '#cbd5e1' },
@@ -477,8 +478,101 @@ export const SKILLS: Record<string, SkillDef> = {
     icon: '👑',
     color: '#ffdf4d',
     reqJobLv: 2,
+    maxLevel: 5,
+  },
+
+  // ==================== UNIVERSAL PASSIVE SKILLS (UPGRADE WITH SKILL POINTS!) ====================
+  passive_hp_regen: {
+    id: 'passive_hp_regen',
+    name: 'HP Mastery [Passive]',
+    job: 'novice',
+    element: 'holy',
+    description: 'Passive: +7% Max HP and faster natural HP recovery per skill level (Max Lv 5).',
+    spCost: 0,
+    cooldownMs: 0,
+    castTimeMs: 0,
+    range: 0,
+    targetType: 'self',
+    powerMultiplier: 0,
+    isMagic: false,
+    isPassive: true,
+    maxLevel: 5,
+    vfx: 'heal',
+    icon: '❤️',
+    color: '#ff595e',
+    reqJobLv: 1,
+  },
+  passive_sp_regen: {
+    id: 'passive_sp_regen',
+    name: 'Arcane Flow [Passive]',
+    job: 'novice',
+    element: 'water',
+    description: 'Passive: +8% Max SP and faster SP recovery per skill level (Max Lv 5).',
+    spCost: 0,
+    cooldownMs: 0,
+    castTimeMs: 0,
+    range: 0,
+    targetType: 'self',
+    powerMultiplier: 0,
+    isMagic: true,
+    isPassive: true,
+    maxLevel: 5,
+    vfx: 'buff',
+    icon: '💙',
+    color: '#38bdf8',
+    reqJobLv: 1,
+  },
+  passive_owl_eye: {
+    id: 'passive_owl_eye',
+    name: "Owl's Eye [Passive]",
+    job: 'novice',
+    element: 'wind',
+    description: 'Passive: +3 DEX, +5 HIT, and +2% CRIT per skill level (Max Lv 5).',
+    spCost: 0,
+    cooldownMs: 0,
+    castTimeMs: 0,
+    range: 0,
+    targetType: 'self',
+    powerMultiplier: 0,
+    isMagic: false,
+    isPassive: true,
+    maxLevel: 5,
+    vfx: 'buff',
+    icon: '🦉',
+    color: '#facc15',
+    reqJobLv: 1,
+  },
+  passive_double_atk: {
+    id: 'passive_double_atk',
+    name: 'Double Strike [Passive]',
+    job: 'novice',
+    element: 'neutral',
+    description: 'Passive: +9% chance per level on basic attacks to trigger a 1.75x Double Strike! (Max Lv 5)',
+    spCost: 0,
+    cooldownMs: 0,
+    castTimeMs: 0,
+    range: 0,
+    targetType: 'self',
+    powerMultiplier: 0,
+    isMagic: false,
+    isPassive: true,
+    maxLevel: 5,
+    vfx: 'slash',
+    icon: '⚡',
+    color: '#fb923c',
+    reqJobLv: 1,
   },
 };
+
+export function getSkillEffectiveMultiplier(skill: SkillDef, level: number): number {
+  const lv = Math.max(1, Math.min(skill.maxLevel ?? 5, level));
+  return skill.powerMultiplier * (1 + (lv - 1) * 0.22);
+}
+
+export function getSkillEffectiveCooldown(skill: SkillDef, level: number): number {
+  const lv = Math.max(1, Math.min(skill.maxLevel ?? 5, level));
+  return Math.max(600, Math.floor(skill.cooldownMs * (1 - (lv - 1) * 0.08)));
+}
 
 export function getSkillsForJob(job: JobId): SkillDef[] {
   return Object.values(SKILLS).filter((s) => s.job === job || s.job === 'novice');
@@ -519,6 +613,8 @@ export function computeDerivedStats(
   now = Date.now(),
   refines: EquipmentRefineState = EMPTY_REFINES,
   cards: EquipmentCardState = EMPTY_CARDS,
+  learnedSkills?: Record<string, number>,
+  activePetId?: string | null,
 ): DerivedStats {
   const job = JOBS[jobId];
   const bonus: BaseStats = { str: 0, agi: 0, vit: 0, int: 0, dex: 0, luk: 0 };
@@ -529,7 +625,9 @@ export function computeDerivedStats(
   let bonusSp = 0;
   let bonusCrit = 0;
   let bonusFlee = 0;
+  let bonusHit = 0;
   let bossDmgPct = 0;
+  let zenyBonusPct = 0;
 
   const slots: EquipSlot[] = ['weapon', 'armor', 'headgear', 'accessory'];
   for (const slot of slots) {
@@ -547,7 +645,6 @@ export function computeDerivedStats(
       }
     }
 
-    // Refine bonuses (+1..+10) with classic RO over-upgrade milestone spikes!
     const refLv = Math.max(0, Math.min(10, refines?.[slot] ?? 0));
     if (refLv > 0) {
       const overBonus = refLv >= 9 ? 14 : refLv >= 7 ? 8 : refLv >= 5 ? 4 : 0;
@@ -560,7 +657,6 @@ export function computeDerivedStats(
       }
     }
 
-    // Slotted Monster Card bonuses
     const cardId = cards?.[slot];
     if (cardId) {
       const card = ITEMS[cardId]?.cardEffect;
@@ -582,6 +678,35 @@ export function computeDerivedStats(
     }
   }
 
+  // Active Cute Pet Companion Bonuses!
+  if (activePetId && PETS[activePetId as PetId]) {
+    const pet = PETS[activePetId as PetId];
+    eqAtk += pet.atkBonus ?? 0;
+    eqMatk += pet.matkBonus ?? 0;
+    bonusHp += pet.hpBonus ?? 0;
+    bonusSp += pet.spBonus ?? 0;
+    bonusCrit += pet.critBonus ?? 0;
+    bonusFlee += pet.fleeBonus ?? 0;
+    bossDmgPct += pet.bossDmgPct ?? 0;
+    zenyBonusPct += pet.zenyBonusPct ?? 0;
+    if (pet.statBonuses) {
+      for (const [k, v] of Object.entries(pet.statBonuses)) {
+        bonus[k as keyof BaseStats] += v ?? 0;
+      }
+    }
+  }
+
+  // Passive Skill Bonuses!
+  const hpPassLv = learnedSkills?.passive_hp_regen ?? 0;
+  const spPassLv = learnedSkills?.passive_sp_regen ?? 0;
+  const owlLv = learnedSkills?.passive_owl_eye ?? 0;
+  const dblLv = learnedSkills?.passive_double_atk ?? 0;
+  if (owlLv > 0) {
+    bonus.dex += owlLv * 3;
+    bonusHit += owlLv * 5;
+    bonusCrit += owlLv * 2;
+  }
+
   if (buffs?.blessingUntil && buffs.blessingUntil > now) {
     bonus.str += 8;
     bonus.int += 8;
@@ -601,17 +726,20 @@ export function computeDerivedStats(
   const isRanged = jobId === 'archer';
   const primaryPhys = isRanged ? dex : str;
 
-  const maxHp = Math.floor((95 + baseLv * 26 + vit * 15) * job.hpFactor) + bonusHp;
-  const maxSp = Math.floor((35 + baseLv * 9 + intStat * 7.5) * job.spFactor) + bonusSp;
+  const rawMaxHp = Math.floor((95 + baseLv * 26 + vit * 15) * job.hpFactor) + bonusHp;
+  const rawMaxSp = Math.floor((35 + baseLv * 9 + intStat * 7.5) * job.spFactor) + bonusSp;
+  const maxHp = Math.floor(rawMaxHp * (1 + hpPassLv * 0.07));
+  const maxSp = Math.floor(rawMaxSp * (1 + spPassLv * 0.08));
   const atk = Math.floor(job.atkBonus + primaryPhys * 2.5 + Math.floor(primaryPhys / 10) * 7 + dex * 0.45 + eqAtk);
   const matk = Math.floor(job.matkBonus + intStat * 2.9 + Math.floor(intStat / 8) * 8 + eqMatk);
   const def = Math.floor(vit * 0.95 + eqDef);
   const mdef = Math.floor(intStat * 0.85 + vit * 0.35);
-  const hit = Math.floor(100 + baseLv * 1.4 + dex * 1.6);
+  const hit = Math.floor(100 + baseLv * 1.4 + dex * 1.6 + bonusHit);
   const flee = Math.floor(12 + baseLv * 1.2 + agi * 1.65 + bonusFlee);
   const crit = Math.min(85, Math.floor(5 + luk * 0.85 + (jobId === 'thief' ? 12 : 0) + bonusCrit));
   const attackCooldownMs = Math.max(340, Math.floor(1020 - agi * 11 - dex * 3 - (jobId === 'thief' ? 110 : 0)));
   const moveSpeed = Math.min(285, Math.floor(178 + agi * 1.15 + (buffs?.agiUpUntil && buffs.agiUpUntil > now ? 30 : 0)));
+  const doubleAttackChance = Math.min(55, dblLv * 9);
 
   return {
     maxHp,
@@ -626,5 +754,7 @@ export function computeDerivedStats(
     attackCooldownMs,
     moveSpeed,
     bossDmgPct,
+    doubleAttackChance,
+    zenyBonusPct,
   };
 }

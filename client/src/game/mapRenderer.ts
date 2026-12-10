@@ -27,6 +27,7 @@ export function ensureMapGroundTexture(scene: Phaser.Scene, map: MapDef): string
     crystal_cavern: 404,
     amber_desert: 505,
     obsidian_citadel: 606,
+    endless_tower: 707,
   };
   const rand = seededRandom(seeds[map.id] ?? 777);
 
@@ -36,6 +37,8 @@ export function ensureMapGroundTexture(scene: Phaser.Scene, map: MapDef): string
     paintAmberDesert(ctx, map, rand);
   } else if (map.theme === 'citadel') {
     paintObsidianCitadel(ctx, map, rand);
+  } else if (map.theme === 'tower') {
+    paintEndlessTower(ctx, map, rand);
   } else {
     paintPastelGreenland(ctx, map, rand);
   }
@@ -322,6 +325,53 @@ function paintObsidianCitadel(ctx: CanvasRenderingContext2D, map: MapDef, rand: 
   ctx.strokeStyle = 'rgba(16, 10, 26, 0.85)';
   ctx.lineWidth = 38;
   ctx.strokeRect(10, 10, map.width - 20, map.height - 20);
+}
+
+function paintEndlessTower(ctx: CanvasRenderingContext2D, map: MapDef, rand: () => number): void {
+  // Celestial sky-colosseum marble arena floating above the clouds!
+  const sky = ctx.createRadialGradient(map.width / 2, map.height / 2, 180, map.width / 2, map.height / 2, 760);
+  sky.addColorStop(0, '#eef6ff');
+  sky.addColorStop(0.58, '#c7ddfa');
+  sky.addColorStop(1, '#5878b8');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, map.width, map.height);
+
+  const cx = map.width / 2;
+  const cy = map.height / 2;
+
+  // Outer golden marble colosseum ring
+  ctx.fillStyle = '#d4af37';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 520, 415, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const floor = ctx.createRadialGradient(cx, cy, 40, cx, cy, 495);
+  floor.addColorStop(0, '#fffdf5');
+  floor.addColorStop(0.65, '#f4ebd4');
+  floor.addColorStop(1, '#dfd2b5');
+  ctx.fillStyle = floor;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 502, 398, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Concentric golden boss-rush arena circles
+  ctx.strokeStyle = 'rgba(212, 165, 52, 0.55)';
+  ctx.lineWidth = 4;
+  for (const sc of [0.35, 0.65, 0.92]) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 502 * sc, 398 * sc, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Starry golden floor sparkles
+  for (let i = 0; i < 65; i++) {
+    const a = rand() * Math.PI * 2;
+    const d = 50 + rand() * 340;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 214, 102, 0.5)' : 'rgba(125, 211, 252, 0.45)';
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d * 0.78, 4 + rand() * 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function drawCobblePath(

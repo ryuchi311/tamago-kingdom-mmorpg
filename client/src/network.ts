@@ -7,11 +7,13 @@ import type {
   EquipSlot,
   GroundLoot,
   JobId,
+  LeaderboardEntry,
   MapId,
   MonsterInstance,
   PlayerState,
   PublicPlayer,
   StatKey,
+  TowerStatePayload,
 } from '@tamago/shared';
 
 export interface WorldInitPayload {
@@ -39,6 +41,9 @@ export interface NetworkHandlers {
   onCombatEvent?: (event: CombatEvent) => void;
   onBossTelegraph?: (tg: BossTelegraphEvent) => void;
   onBossStatus?: (statuses: BossStatusEntry[]) => void;
+  onTowerState?: (tower: TowerStatePayload) => void;
+  onLeaderboard?: (entries: LeaderboardEntry[]) => void;
+  onAuthError?: (message: string) => void;
   onChatMessage?: (msg: ChatMessage) => void;
 }
 
@@ -63,11 +68,14 @@ export class GameNetwork {
     this.socket.on('combat:event', (e: CombatEvent) => this.handlers.onCombatEvent?.(e));
     this.socket.on('boss:telegraph', (tg: BossTelegraphEvent) => this.handlers.onBossTelegraph?.(tg));
     this.socket.on('world:boss_status', (st: BossStatusEntry[]) => this.handlers.onBossStatus?.(st));
+    this.socket.on('tower:state', (tw: TowerStatePayload) => this.handlers.onTowerState?.(tw));
+    this.socket.on('world:leaderboard', (lb: LeaderboardEntry[]) => this.handlers.onLeaderboard?.(lb));
+    this.socket.on('auth:error', (e: { message: string }) => this.handlers.onAuthError?.(e.message));
     this.socket.on('chat:message', (m: ChatMessage) => this.handlers.onChatMessage?.(m));
   }
 
-  public join(name: string, starterJob: JobId): void {
-    this.socket.emit('player:join', { name, starterJob });
+  public join(name: string, starterJob: JobId, pin?: string): void {
+    this.socket.emit('player:join', { name, starterJob, pin });
   }
 
   public moveTo(x: number, y: number): void {
@@ -96,6 +104,26 @@ export class GameNetwork {
 
   public statUp(stat: StatKey): void {
     this.socket.emit('player:stat_up', { stat });
+  }
+
+  public skillUp(skillId: string): void {
+    this.socket.emit('player:skill_up', { skillId });
+  }
+
+  public setPet(petId: string | null): void {
+    this.socket.emit('player:set_pet', { petId });
+  }
+
+  public setPin(pin: string): void {
+    this.socket.emit('player:set_pin', { pin });
+  }
+
+  public towerAction(action: 'next' | 'restart' | 'jump', floor?: number): void {
+    this.socket.emit('tower:action', { action, floor });
+  }
+
+  public requestLeaderboard(): void {
+    this.socket.emit('leaderboard:request');
   }
 
   public useItem(itemId: string): void {

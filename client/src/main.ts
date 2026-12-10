@@ -57,6 +57,15 @@ const net = new GameNetwork({
   onBossStatus: (statuses) => {
     hud.updateBossStatuses(statuses);
   },
+  onTowerState: (tower) => {
+    hud.updateTowerState(tower);
+  },
+  onLeaderboard: (entries) => {
+    hud.updateLeaderboard(entries);
+  },
+  onAuthError: (msg) => {
+    hud.showAuthError(msg);
+  },
   onChatMessage: (msg) => {
     hud.pushChat(msg);
     if (sceneReady && msg.channel !== 'system') {

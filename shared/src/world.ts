@@ -101,6 +101,7 @@ export const MAP_ORDER: MapId[] = [
   'crystal_cavern',
   'amber_desert',
   'obsidian_citadel',
+  'endless_tower',
 ];
 
 export const MAPS: Record<MapId, MapDef> = {
@@ -138,9 +139,20 @@ export const MAPS: Record<MapId, MapDef> = {
         targetY: 1060,
         label: '↑ Sakura Shrine (Lv 6–12)',
       },
+      {
+        id: 'portal_town_to_tower',
+        mapId: 'tamago_town',
+        x: 195,
+        y: 650,
+        targetMapId: 'endless_tower',
+        targetX: 600,
+        targetY: 820,
+        label: '🏆 Endless Tower (1F–20F Rush)',
+      },
     ],
     props: [
       { type: 'fountain', x: 800, y: 635, scale: 1.05, collides: true, radius: 70 },
+      { type: 'portal_arch', x: 195, y: 610, scale: 0.95, tint: 0xffd166 },
       { type: 'cottage', x: 340, y: 340, scale: 1.05, collides: true, radius: 95 },
       { type: 'cottage', x: 1260, y: 340, scale: 1.05, collides: true, radius: 95 },
       { type: 'cottage', x: 260, y: 900, scale: 0.95, collides: true, radius: 85 },
@@ -438,6 +450,41 @@ export const MAPS: Record<MapId, MapDef> = {
       { defId: 'abyss_chimera', count: 4, minX: 340, maxX: 1360, minY: 200, maxY: 720 },
       { defId: 'emperor_bapho', count: 1, minX: 790, maxX: 910, minY: 280, maxY: 380 },
     ],
+  },
+
+  endless_tower: {
+    id: 'endless_tower',
+    name: 'Endless Tower (e_tower)',
+    subtitle: 'Boss Rush Arena · Climb 1F → 20F for Exclusive Crowns!',
+    tier: 5,
+    recommendedLv: '1F–20F',
+    warpCost: 0,
+    width: 1200,
+    height: 960,
+    safeZone: false,
+    theme: 'tower',
+    spawnX: 600,
+    spawnY: 820,
+    portals: [
+      {
+        id: 'portal_tower_to_town',
+        mapId: 'endless_tower',
+        x: 600,
+        y: 895,
+        targetMapId: 'tamago_town',
+        targetX: 285,
+        targetY: 650,
+        label: '↓ Exit to Tamago Prontera',
+      },
+    ],
+    props: [
+      { type: 'portal_arch', x: 600, y: 860, scale: 0.9, tint: 0x72efdd },
+      { type: 'sakura_tree', x: 200, y: 200, scale: 0.9, collides: true, radius: 34, tint: 0xffd166 },
+      { type: 'sakura_tree', x: 1000, y: 200, scale: 0.9, collides: true, radius: 34, tint: 0xffd166 },
+      { type: 'sakura_tree', x: 200, y: 760, scale: 0.9, collides: true, radius: 34, tint: 0x90e0ef },
+      { type: 'sakura_tree', x: 1000, y: 760, scale: 0.9, collides: true, radius: 34, tint: 0x90e0ef },
+    ],
+    monsterSpawns: [],
   },
 };
 

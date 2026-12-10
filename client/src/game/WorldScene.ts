@@ -5,6 +5,7 @@ import {
   JOB_ORDER,
   MAPS,
   MONSTERS,
+  PETS,
   type BossTelegraphEvent,
   type ChatMessage,
   type CombatEvent,
@@ -13,6 +14,7 @@ import {
   type MapId,
   type MonsterInstance,
   type NpcDef,
+  type PetId,
   type PlayerState,
   type PublicPlayer,
 } from '@tamago/shared';
@@ -37,6 +39,14 @@ interface PlayerVisual {
   auraRing: Phaser.GameObjects.Arc;
   castCircle: Phaser.GameObjects.Graphics;
   sprite: Phaser.GameObjects.Image;
+  hatContainer: Phaser.GameObjects.Container;
+  renderedHatId: string | null;
+  petContainer: Phaser.GameObjects.Container;
+  petSprite: Phaser.GameObjects.Image;
+  petBubble: Phaser.GameObjects.Text;
+  petBubbleUntil: number;
+  nextPetTalkAt: number;
+  renderedPetId: string | null;
   nameText: Phaser.GameObjects.Text;
   hpBg: Phaser.GameObjects.Rectangle;
   hpFill: Phaser.GameObjects.Rectangle;
@@ -223,6 +233,7 @@ export class WorldScene extends Phaser.Scene {
         sound.warp();
         this.cameras.main.flash(320, 220, 245, 255, true);
       }
+      sound.setBiomeBgm(MAPS[self.mapId].theme);
     }
 
     this.applySnapshot(players, monsters);
@@ -316,7 +327,10 @@ export class WorldScene extends Phaser.Scene {
   }
 
   private clearDynamicEntities(): void {
-    for (const p of this.playerVisuals.values()) p.container.destroy();
+    for (const p of this.playerVisuals.values()) {
+      p.container.destroy();
+      p.petContainer.destroy();
+    }
     this.playerVisuals.clear();
     for (const m of this.monsterVisuals.values()) m.container.destroy();
     this.monsterVisuals.clear();
@@ -349,7 +363,9 @@ export class WorldScene extends Phaser.Scene {
           ? '#d9a452'
           : map.theme === 'citadel'
             ? '#1a1428'
-            : '#75c465';
+            : map.theme === 'tower'
+              ? '#5878b8'
+              : '#75c465';
     this.cameras.main.setBackgroundColor(bgHex);
 
     const groundKey = ensureMapGroundTexture(this, map);
@@ -582,6 +598,7 @@ export class WorldScene extends Phaser.Scene {
     for (const [id, pv] of this.playerVisuals.entries()) {
       if (!seenPlayers.has(id)) {
         pv.container.destroy();
+        pv.petContainer.destroy();
         this.playerVisuals.delete(id);
       }
     }
@@ -613,10 +630,83 @@ export class WorldScene extends Phaser.Scene {
     }
   }
 
+  private rebuildHeadgearVisual(container: Phaser.GameObjects.Container, hatId: string | null): void {
+    container.removeAll(true);
+    if (!hatId) return;
+
+    if (hatId === 'poring_hat') {
+      const mini = this.add.image(0, -4, 'mob_poring').setScale(0.28);
+      container.add(mini);
+    } else if (hatId === 'king_eggy_crown') {
+      const g = this.add.graphics();
+      g.fillStyle(0xffd700, 1);
+      g.lineStyle(2.5, 0x5c3614, 1);
+      g.beginPath();
+      g.moveTo(-14, 4);
+      g.lineTo(-16, -10);
+      g.lineTo(-7, -3);
+      g.lineTo(0, -14);
+      g.lineTo(7, -3);
+      g.lineTo(16, -10);
+      g.lineTo(14, 4);
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.fillStyle(0xe63946, 1);
+      g.fillCircle(0, -2, 3);
+      container.add(g);
+    } else if (hatId === 'bapho_horns') {
+      const g = this.add.graphics();
+      g.fillStyle(0xf2c94c, 1);
+      g.lineStyle(2.5, 0x482b1e, 1);
+      // Left & right curved majestic horns
+      g.fillTriangle(-12, 2, -28, -14, -22, 6);
+      g.strokeTriangle(-12, 2, -28, -14, -22, 6);
+      g.fillTriangle(12, 2, 28, -14, 22, 6);
+      g.strokeTriangle(12, 2, 28, -14, 22, 6);
+      g.fillStyle(0xc084fc, 1);
+      g.fillCircle(0, -2, 4);
+      container.add(g);
+    } else if (hatId === 'sakura_crown') {
+      const g = this.add.graphics();
+      g.lineStyle(2, 0x5c3614, 1);
+      const pts = [
+        [-14, 2],
+        [-7, -3],
+        [0, -5],
+        [7, -3],
+        [14, 2],
+      ];
+      for (const [px, py] of pts) {
+        g.fillStyle(0xffb3c6, 1);
+        g.fillCircle(px, py, 5.5);
+        g.strokeCircle(px, py, 5.5);
+        g.fillStyle(0xffe066, 1);
+        g.fillCircle(px, py, 2);
+      }
+      container.add(g);
+    } else if (hatId === 'angel_halo') {
+      const g = this.add.graphics();
+      g.lineStyle(4, 0xfff3b0, 0.95);
+      g.strokeEllipse(0, -10, 34, 10);
+      g.lineStyle(2, 0xffd700, 1);
+      g.strokeEllipse(0, -10, 34, 10);
+      // Tiny celestial side wings
+      g.fillStyle(0xffffff, 0.96);
+      g.lineStyle(1.8, 0x90e0ef, 1);
+      g.fillEllipse(-22, 2, 14, 8);
+      g.strokeEllipse(-22, 2, 14, 8);
+      g.fillEllipse(22, 2, 14, 8);
+      g.strokeEllipse(22, 2, 14, 8);
+      container.add(g);
+    }
+  }
+
   public removePlayer(id: string): void {
     const pv = this.playerVisuals.get(id);
     if (pv) {
       pv.container.destroy();
+      pv.petContainer.destroy();
       this.playerVisuals.delete(id);
     }
   }
@@ -639,6 +729,26 @@ export class WorldScene extends Phaser.Scene {
     sprite.setScale(0.76);
     sprite.setFlipX(p.flipX);
 
+    const hatContainer = this.add.container(0, -68);
+
+    // Live Following Cute Pet Companion!
+    const petContainer = this.add.container(p.x - 46, p.y + 10);
+    petContainer.setDepth(p.y - 1);
+    const petShadow = this.add.ellipse(0, 4, 30, 12, 0x1a2e1a, 0.28);
+    const petSprite = this.add.image(0, 4, 'mob_poring').setOrigin(0.5, 0.9).setScale(0.36);
+    const petBubble = this.add
+      .text(0, -44, '', {
+        fontFamily: 'Fredoka, sans-serif',
+        fontSize: '10.5px',
+        color: '#3a2210',
+        backgroundColor: 'rgba(255, 253, 240, 0.92)',
+        padding: { x: 6, y: 2 },
+      })
+      .setOrigin(0.5)
+      .setVisible(false);
+    petContainer.add([petShadow, petSprite, petBubble]);
+    petContainer.setVisible(Boolean(p.activePetId));
+
     const isSelf = p.id === this.selfId;
     const nameText = this.add
       .text(0, 14, `${p.name} [Lv.${p.baseLv}]`, {
@@ -659,7 +769,7 @@ export class WorldScene extends Phaser.Scene {
     castBarBg.setStrokeStyle(1, 0x90e0ef, 0.9);
     const castBarFill = this.add.rectangle(-30, -96, 60, 6, 0x4cc9f0, 1).setOrigin(0, 0.5).setVisible(false);
 
-    container.add([shadow, auraRing, castCircle, sprite, nameText, hpBg, hpFill, castBarBg, castBarFill]);
+    container.add([shadow, auraRing, castCircle, sprite, hatContainer, nameText, hpBg, hpFill, castBarBg, castBarFill]);
 
     return {
       id: p.id,
@@ -669,6 +779,14 @@ export class WorldScene extends Phaser.Scene {
       auraRing,
       castCircle,
       sprite,
+      hatContainer,
+      renderedHatId: null,
+      petContainer,
+      petSprite,
+      petBubble,
+      petBubbleUntil: 0,
+      nextPetTalkAt: Date.now() + 3000 + Math.random() * 6000,
+      renderedPetId: null,
       nameText,
       hpBg,
       hpFill,
@@ -1361,6 +1479,51 @@ export class WorldScene extends Phaser.Scene {
       if (pv.chatBubble && now >= pv.chatExpireAt) {
         pv.chatBubble.destroy();
         pv.chatBubble = null;
+      }
+
+      // Update Visual Headgear rendered live atop the chick's head!
+      if (pv.renderedHatId !== (p.headgearId ?? null)) {
+        pv.renderedHatId = p.headgearId ?? null;
+        this.rebuildHeadgearVisual(pv.hatContainer, pv.renderedHatId);
+      }
+      pv.hatContainer.setY(pv.sprite.y - (p.sitting ? 58 : 74));
+      pv.hatContainer.setAngle(pv.sprite.angle);
+
+      // Update Cute Following Pet Companion!
+      if (p.activePetId && PETS[p.activePetId as PetId]) {
+        const petDef = PETS[p.activePetId as PetId];
+        pv.petContainer.setVisible(true);
+        if (pv.renderedPetId !== p.activePetId) {
+          pv.renderedPetId = p.activePetId;
+          if (this.textures.exists(petDef.spriteKey)) {
+            pv.petSprite.setTexture(petDef.spriteKey);
+          }
+          pv.petSprite.setScale(p.activePetId === 'pet_king_eggy' ? 0.25 : 0.36);
+        }
+        const desiredX = pv.container.x + (p.flipX ? 48 : -48);
+        const desiredY = pv.container.y + 8;
+        const petLerp = 1 - Math.exp(-6.5 * dt);
+        const prevPx = pv.petContainer.x;
+        pv.petContainer.x = Phaser.Math.Linear(pv.petContainer.x, desiredX, petLerp);
+        pv.petContainer.y = Phaser.Math.Linear(pv.petContainer.y, desiredY, petLerp);
+        pv.petContainer.setDepth(pv.petContainer.y - 1);
+        if (Math.abs(pv.petContainer.x - prevPx) > 0.2) {
+          pv.petSprite.setFlipX(pv.petContainer.x > desiredX);
+        }
+        const petHop = Math.abs(Math.sin(time * 0.008 + pv.bobPhase));
+        pv.petSprite.setY(4 - petHop * 7);
+
+        if (now >= pv.nextPetTalkAt) {
+          pv.nextPetTalkAt = now + 9000 + Math.random() * 9000;
+          const line = petDef.lines[Math.floor(Math.random() * petDef.lines.length)];
+          pv.petBubble.setText(line).setVisible(true);
+          pv.petBubbleUntil = now + 2600;
+        }
+        if (pv.petBubble.visible && now >= pv.petBubbleUntil) {
+          pv.petBubble.setVisible(false);
+        }
+      } else {
+        pv.petContainer.setVisible(false);
       }
     }
 

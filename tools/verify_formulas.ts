@@ -9,12 +9,17 @@ import {
   getElementMultiplier,
   getRefineCost,
   getRefineSuccessRate,
+  getSkillEffectiveMultiplier,
+  getTowerFloorDef,
   ITEMS,
   MAP_ORDER,
   MAPS,
   MONSTERS,
   NPCS,
+  PET_ORDER,
+  PETS,
   QUESTS,
+  SKILLS,
 } from '../shared/src/index';
 
 // 1. Verify Elemental Damage Matrix
@@ -50,8 +55,36 @@ assert.equal(getRefineCost('weapon', 3).oreId, 'phracon');
 assert.equal(getRefineCost('weapon', 4).oreId, 'oridecon');
 assert.equal(getRefineCost('armor', 2).oreId, 'elunium');
 
-// 4. Verify All 6 Maps, Portals, NPCs, Monsters, Sprites, Recipes & Quests have ZERO dangling references
-assert.equal(MAP_ORDER.length, 6, 'Should have 6 interconnected maps');
+// 4. Verify Pets, Passives & Endless Tower 1F-20F
+assert.equal(PET_ORDER.length, 4, 'Should have 4 adoptable Pets');
+for (const pid of PET_ORDER) {
+  const pet = PETS[pid];
+  assert.ok(ITEMS[pet.tameItemId], `Pet ${pid} missing tame item ${pet.tameItemId}`);
+}
+const withPetAndPassives = computeDerivedStats(
+  'swordsman',
+  10,
+  baseStats,
+  eq,
+  undefined,
+  Date.now(),
+  EMPTY_REFINES,
+  EMPTY_CARDS,
+  { passive_hp_regen: 5, passive_double_atk: 5, passive_owl_eye: 5 },
+  'pet_king_eggy',
+);
+assert.ok(withPetAndPassives.maxHp > plain.maxHp + 200, 'HP Mastery + Mini King Eggy should boost MaxHP');
+assert.equal(withPetAndPassives.doubleAttackChance, 45, 'Lv.5 Double Strike should give 45% chance');
+assert.ok(getSkillEffectiveMultiplier(SKILLS.bash, 5) > getSkillEffectiveMultiplier(SKILLS.bash, 1));
+
+for (let f = 1; f <= 20; f++) {
+  const tf = getTowerFloorDef(f);
+  assert.ok(tf.mobs.length > 0, `Tower floor ${f} must spawn monsters`);
+  if (tf.rewardItem) assert.ok(ITEMS[tf.rewardItem.itemId], `Tower floor ${f} reward invalid`);
+}
+
+// 5. Verify All 7 Maps, Portals, NPCs, Monsters, Sprites, Recipes & Quests have ZERO dangling references
+assert.equal(MAP_ORDER.length, 7, 'Should have 7 interconnected maps including Endless Tower');
 const assetRoot = path.resolve(process.cwd(), 'client', 'public', 'assets');
 
 for (const mid of MAP_ORDER) {

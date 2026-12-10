@@ -1137,6 +1137,80 @@ h1, h2, h3, .font-display {
   color: #2b8a3e;
 }
 
+.tower-banner {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: linear-gradient(135deg, rgba(36, 46, 86, 0.94), rgba(66, 36, 98, 0.94));
+  border: 2.5px solid #ffd166;
+  border-radius: 14px;
+  padding: 8px 16px;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: var(--shadow-soft);
+  pointer-events: auto;
+  z-index: 20;
+}
+
+.auth-error {
+  margin-top: 8px;
+  background: #ffe3e3;
+  border: 2px solid #fa5252;
+  color: #a61e4d;
+  font-size: 12.5px;
+  font-weight: 800;
+  padding: 7px 11px;
+  border-radius: 10px;
+  text-align: center;
+}
+
+.pet-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.pet-card {
+  background: #fff;
+  border: 2px solid #dfc89c;
+  border-radius: 13px;
+  padding: 10px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.pet-card.active {
+  border-color: #4b7bec;
+  background: #eef5ff;
+}
+
+.pet-card img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+}
+
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border: 2px solid #e5cfa3;
+  border-radius: 11px;
+  padding: 7px 12px;
+  margin-bottom: 6px;
+}
+
+@media (max-width: 640px) {
+  .pet-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ==================== MOBILE VIRTUAL CONTROLS & RESPONSIVE HUD ==================== */
 .mobile-controls {
   display: none;

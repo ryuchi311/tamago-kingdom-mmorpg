@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -10,15 +11,27 @@ import {
   MAPS,
   SKILLS,
   type JobId,
+  type LeaderboardEntry,
   type MapId,
   type PlayerState,
 } from '@tamago/shared';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SAVE_FILE = path.join(DATA_DIR, 'characters.json');
+const PIN_FILE = path.join(DATA_DIR, 'pins.json');
+
+interface PinRecord {
+  salt: string;
+  hash: string;
+}
+
+function hashPin(pin: string, salt: string): string {
+  return crypto.createHash('sha256').update(`${salt}:${pin}`).digest('hex');
+}
 
 export class CharacterStore {
   private characters = new Map<string, PlayerState>();
+  private pins = new Map<string, PinRecord>();
   private saveTimer: NodeJS.Timeout | null = null;
 
   constructor() {
@@ -26,25 +39,29 @@ export class CharacterStore {
   }
 
   private migrateCharacter(char: PlayerState): PlayerState {
-    if (!char.equipmentRefines) {
-      char.equipmentRefines = { ...EMPTY_REFINES };
-    }
-    if (!char.equipmentCards) {
-      char.equipmentCards = { ...EMPTY_CARDS };
-    }
+    const key = char.name.toLowerCase();
+    if (!char.equipmentRefines) char.equipmentRefines = { ...EMPTY_REFINES };
+    if (!char.equipmentCards) char.equipmentCards = { ...EMPTY_CARDS };
+    if (!Array.isArray(char.ownedPets)) char.ownedPets = [];
+    if (char.activePetId === undefined) char.activePetId = null;
+    if (typeof char.highestTowerFloor !== 'number') char.highestTowerFloor = 0;
+
     if (!Array.isArray(char.discoveredMaps) || char.discoveredMaps.length === 0) {
-      const discovered = new Set<MapId>(['tamago_town', 'sunny_field']);
+      const discovered = new Set<MapId>(['tamago_town', 'sunny_field', 'endless_tower']);
       if (MAPS[char.mapId]) discovered.add(char.mapId);
       char.discoveredMaps = Array.from(discovered);
+    } else if (!char.discoveredMaps.includes('endless_tower')) {
+      char.discoveredMaps.push('endless_tower');
     }
-    if (!MAPS[char.mapId]) {
+
+    if (!MAPS[char.mapId] || char.mapId === 'endless_tower') {
       char.mapId = 'tamago_town';
       char.x = MAPS.tamago_town.spawnX;
       char.y = MAPS.tamago_town.spawnY;
     }
-    if (!MAPS[char.saveMapId]) {
-      char.saveMapId = 'tamago_town';
-    }
+    if (!MAPS[char.saveMapId]) char.saveMapId = 'tamago_town';
+
+    char.hasPin = this.pins.has(key);
     char.derived = computeDerivedStats(
       char.job,
       char.baseLv,
@@ -54,6 +71,8 @@ export class CharacterStore {
       Date.now(),
       char.equipmentRefines,
       char.equipmentCards,
+      char.learnedSkills,
+      char.activePetId,
     );
     char.hp = Math.min(char.hp, char.derived.maxHp);
     char.sp = Math.min(char.sp, char.derived.maxSp);
@@ -67,6 +86,12 @@ export class CharacterStore {
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      if (fs.existsSync(PIN_FILE)) {
+        const rawPins = JSON.parse(fs.readFileSync(PIN_FILE, 'utf-8')) as Record<string, PinRecord>;
+        for (const [k, v] of Object.entries(rawPins)) {
+          this.pins.set(k.toLowerCase(), v);
+        }
       }
       if (!fs.existsSync(SAVE_FILE)) return;
       const raw = fs.readFileSync(SAVE_FILE, 'utf-8');
@@ -100,9 +125,77 @@ export class CharacterStore {
       const tmp = `${SAVE_FILE}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf-8');
       fs.renameSync(tmp, SAVE_FILE);
+
+      const pinObj: Record<string, PinRecord> = {};
+      for (const [key, rec] of this.pins.entries()) {
+        pinObj[key] = rec;
+      }
+      const tmpPin = `${PIN_FILE}.tmp`;
+      fs.writeFileSync(tmpPin, JSON.stringify(pinObj, null, 2), 'utf-8');
+      fs.renameSync(tmpPin, PIN_FILE);
     } catch (err) {
       console.error('[Store] Failed to save characters:', err);
     }
+  }
+
+  public verifyOrRegisterPin(rawName: string, rawPin?: string): { ok: boolean; error?: string } {
+    const cleanName = rawName.trim().slice(0, 18) || 'TamagoChick';
+    const key = cleanName.toLowerCase();
+    const cleanPin = (rawPin ?? '').trim().slice(0, 16);
+    const existingPin = this.pins.get(key);
+
+    if (existingPin) {
+      if (!cleanPin) {
+        return { ok: false, error: `🔒 "${cleanName}" is PIN-protected! Enter your PIN to log in.` };
+      }
+      if (hashPin(cleanPin, existingPin.salt) !== existingPin.hash) {
+        return { ok: false, error: `❌ Incorrect PIN for "${cleanName}". Please try again!` };
+      }
+      return { ok: true };
+    }
+
+    // New character or previously unprotected character registering an optional PIN
+    if (cleanPin.length >= 4 && !this.characters.has(key)) {
+      const salt = crypto.randomBytes(8).toString('hex');
+      this.pins.set(key, { salt, hash: hashPin(cleanPin, salt) });
+      this.scheduleSave();
+    }
+    return { ok: true };
+  }
+
+  public setPinForCharacter(charKey: string, rawPin: string): { ok: boolean; message: string } {
+    const key = charKey.toLowerCase();
+    const clean = rawPin.trim().slice(0, 16);
+    if (!clean) {
+      this.pins.delete(key);
+      const ch = this.characters.get(key);
+      if (ch) ch.hasPin = false;
+      this.scheduleSave();
+      return { ok: true, message: '🔓 PIN protection removed from your character.' };
+    }
+    if (clean.length < 4) {
+      return { ok: false, message: 'PIN must be at least 4 characters (digits or letters).' };
+    }
+    const salt = crypto.randomBytes(8).toString('hex');
+    this.pins.set(key, { salt, hash: hashPin(clean, salt) });
+    const ch = this.characters.get(key);
+    if (ch) ch.hasPin = true;
+    this.scheduleSave();
+    return { ok: true, message: '🔒 Character PIN updated! Your chick is now protected.' };
+  }
+
+  public getLeaderboard(): LeaderboardEntry[] {
+    const list: LeaderboardEntry[] = [];
+    for (const c of this.characters.values()) {
+      list.push({
+        name: c.name,
+        job: c.job,
+        baseLv: c.baseLv,
+        highestTowerFloor: c.highestTowerFloor ?? 0,
+      });
+    }
+    list.sort((a, b) => b.highestTowerFloor - a.highestTowerFloor || b.baseLv - a.baseLv);
+    return list.slice(0, 12);
   }
 
   public getOrCreate(rawName: string, requestedJob: JobId = 'novice'): PlayerState {
@@ -139,7 +232,7 @@ export class CharacterStore {
 
     const learnedSkills: Record<string, number> = { first_aid: 1 };
     const hotbar: (string | null)[] = new Array(9).fill(null);
-    const jobSkills = Object.values(SKILLS).filter((s) => s.job === job);
+    const jobSkills = Object.values(SKILLS).filter((s) => s.job === job && !s.isPassive);
     for (const s of jobSkills) {
       learnedSkills[s.id] = 1;
     }
@@ -151,7 +244,18 @@ export class CharacterStore {
     hotbar[5] = 'item:blue_potion';
     hotbar[6] = 'item:butterfly_wing';
 
-    const derived = computeDerivedStats(job, 1, stats, equipment, undefined, Date.now(), equipmentRefines, equipmentCards);
+    const derived = computeDerivedStats(
+      job,
+      1,
+      stats,
+      equipment,
+      undefined,
+      Date.now(),
+      equipmentRefines,
+      equipmentCards,
+      learnedSkills,
+      null,
+    );
 
     const fresh: PlayerState = {
       id: key,
@@ -172,7 +276,7 @@ export class CharacterStore {
       jobExp: 0,
       jobExpNext: getJobExpForNextLevel(1),
       statPoints: 12,
-      skillPoints: 2,
+      skillPoints: 3,
       stats,
       derived,
       hp: derived.maxHp,
@@ -187,7 +291,7 @@ export class CharacterStore {
       equipment,
       equipmentRefines,
       equipmentCards,
-      discoveredMaps: ['tamago_town', 'sunny_field'],
+      discoveredMaps: ['tamago_town', 'sunny_field', 'endless_tower'],
       learnedSkills,
       hotbar,
       quests: {},
@@ -196,6 +300,10 @@ export class CharacterStore {
       castEndTime: 0,
       buffs: {},
       coopBonusPct: 0,
+      ownedPets: [],
+      activePetId: null,
+      highestTowerFloor: 0,
+      hasPin: this.pins.has(key),
     };
 
     this.characters.set(key, fresh);

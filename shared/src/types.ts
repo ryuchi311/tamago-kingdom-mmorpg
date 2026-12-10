@@ -41,6 +41,8 @@ export interface DerivedStats {
   attackCooldownMs: number;
   moveSpeed: number;
   bossDmgPct: number;
+  doubleAttackChance: number;
+  zenyBonusPct: number;
   elementBonus?: Partial<Record<ElementType, number>>;
 }
 
@@ -50,11 +52,12 @@ export type MapId =
   | 'sakura_shrine'
   | 'crystal_cavern'
   | 'amber_desert'
-  | 'obsidian_citadel';
+  | 'obsidian_citadel'
+  | 'endless_tower';
 
 export type EquipSlot = 'weapon' | 'armor' | 'headgear' | 'accessory';
 
-export type ItemCategory = 'consumable' | 'equipment' | 'etc' | 'ore' | 'card';
+export type ItemCategory = 'consumable' | 'equipment' | 'etc' | 'ore' | 'card' | 'tame';
 
 export interface CardEffect {
   targetSlot: EquipSlot | 'any';
@@ -90,6 +93,7 @@ export interface ItemDef {
   defBonus?: number;
   statBonuses?: Partial<BaseStats>;
   cardEffect?: CardEffect;
+  tamePetId?: string;
 }
 
 export interface CraftRecipeDef {
@@ -137,6 +141,8 @@ export interface SkillDef {
   icon: string;
   color: string;
   reqJobLv: number;
+  isPassive?: boolean;
+  maxLevel?: number;
 }
 
 export type QuestCategory = 'main' | 'bounty' | 'side';
@@ -215,6 +221,10 @@ export interface PlayerState {
     agiUpUntil?: number;
   };
   coopBonusPct?: number;
+  ownedPets: string[];
+  activePetId: string | null;
+  highestTowerFloor: number;
+  hasPin?: boolean;
 }
 
 export interface PublicPlayer {
@@ -233,12 +243,29 @@ export interface PublicPlayer {
   hp: number;
   maxHp: number;
   weaponRefine: number;
+  headgearId: string | null;
+  activePetId: string | null;
   castingSkillId: string | null;
   castEndTime: number;
   buffs: {
     blessingUntil?: number;
     agiUpUntil?: number;
   };
+}
+
+export interface TowerStatePayload {
+  floor: number;
+  title: string;
+  isBossFloor: boolean;
+  remainingMobs: number;
+  cleared: boolean;
+}
+
+export interface LeaderboardEntry {
+  name: string;
+  job: JobId;
+  baseLv: number;
+  highestTowerFloor: number;
 }
 
 export type MonsterId =
@@ -393,7 +420,7 @@ export interface MapDef {
   width: number;
   height: number;
   safeZone: boolean;
-  theme: 'town' | 'meadow' | 'sakura' | 'cavern' | 'desert' | 'citadel';
+  theme: 'town' | 'meadow' | 'sakura' | 'cavern' | 'desert' | 'citadel' | 'tower';
   spawnX: number;
   spawnY: number;
   portals: WarpPortalDef[];

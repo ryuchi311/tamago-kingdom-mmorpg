@@ -4,6 +4,7 @@ import {
   getNpcsOnMap,
   getRefineCost,
   getRefineSuccessRate,
+  getSkillEffectiveMultiplier,
   getSkillsForJob,
   getStatUpgradeCost,
   ITEMS,
@@ -12,6 +13,8 @@ import {
   MAP_ORDER,
   MAPS,
   MONSTERS,
+  PET_ORDER,
+  PETS,
   QUESTS,
   SCOUT_SHOP_STOCK,
   SHOP_STOCK,
@@ -21,11 +24,13 @@ import {
   type Direction,
   type EquipSlot,
   type JobId,
+  type LeaderboardEntry,
   type MapId,
   type MonsterInstance,
   type NpcDef,
   type PlayerState,
   type StatKey,
+  type TowerStatePayload,
 } from '@tamago/shared';
 import type { GameNetwork } from '../network';
 import type { WorldScene } from '../game/WorldScene';
@@ -48,20 +53,27 @@ export class HudController {
   private self: PlayerState | null = null;
   private targetMonster: MonsterInstance | null = null;
   private bossStatuses: BossStatusEntry[] = [];
+  private towerState: TowerStatePayload | null = null;
+  private leaderboard: LeaderboardEntry[] = [];
   private messages: ChatMessage[] = [];
   private openWin: OpenWindow = 'none';
   private activeNpc: NpcDef | null = null;
   private blacksmithTab: BlacksmithTab = 'refine';
   private questNpcTab: 'main' | 'bounty' = 'main';
+  private bagTab: 'bag' | 'pets' = 'bag';
+  private worldTab: 'map' | 'leaderboard' = 'map';
 
   private loggedIn = false;
   private selectedStarterJob: JobId = 'novice';
   private previewDir: Direction = 'front';
   private enteredName = '';
+  private enteredPin = '';
+  private authErrorMsg = '';
 
   private loginEl: HTMLElement;
   private hudWrap: HTMLElement;
   private basicEl: HTMLElement;
+  private towerBannerEl: HTMLElement;
   private targetEl: HTMLElement;
   private minimapTitleEl: HTMLElement;
   private minimapBadgeEl: HTMLElement;
@@ -89,6 +101,7 @@ export class HudController {
     this.basicEl = document.createElement('div');
     this.basicEl.className = 'hud-basic';
 
+    this.towerBannerEl = document.createElement('div');
     this.targetEl = document.createElement('div');
 
     // Top-right column: Minimap + World Map Button + Quest Tracker
@@ -117,6 +130,7 @@ export class HudController {
     mapBtn.textContent = '🗺️ World Map & MVP Tracker [M]';
     mapBtn.addEventListener('click', () => {
       this.net.requestBossStatus();
+      this.net.requestLeaderboard();
       this.toggleWindow('worldmap');
     });
 
@@ -172,6 +186,7 @@ export class HudController {
 
     this.hudWrap.append(
       this.basicEl,
+      this.towerBannerEl,
       this.targetEl,
       topRight,
       chatBox,
@@ -422,12 +437,14 @@ export class HudController {
               </div>
 
               <div>
-                <form id="login-form" class="login-form-row">
-                  <input id="char-name-input" class="ro-input" type="text" maxlength="18" placeholder="Enter your Chick Adventurer Name..." value="${this.escapeHtml(this.enteredName)}" required />
+                <form id="login-form" class="login-form-row" style="flex-wrap:wrap;">
+                  <input id="char-name-input" class="ro-input" type="text" maxlength="18" placeholder="Chick Adventurer Name..." value="${this.escapeHtml(this.enteredName)}" required />
+                  <input id="char-pin-input" class="ro-input" style="max-width:165px;" type="password" maxlength="16" placeholder="PIN (optional)" value="${this.escapeHtml(this.enteredPin)}" />
                   <button type="submit" class="ro-btn-primary">Enter Kingdom ▶</button>
                 </form>
+                ${this.authErrorMsg ? `<div class="auth-error">${this.escapeHtml(this.authErrorMsg)}</div>` : ''}
                 <div class="login-tip">
-                  💾 Progress saves automatically by name! Team up with friends nearby for +20% to +60% Co-op Party EXP!
+                  💾 Progress saves by name! Optional 4+ char PIN protects your chick on public servers · Co-op Party +20–60% EXP!
                 </div>
               </div>
             </div>
@@ -437,8 +454,12 @@ export class HudController {
     `;
 
     const nameInput = this.loginEl.querySelector<HTMLInputElement>('#char-name-input');
+    const pinInput = this.loginEl.querySelector<HTMLInputElement>('#char-pin-input');
     nameInput?.addEventListener('input', () => {
       this.enteredName = nameInput.value;
+    });
+    pinInput?.addEventListener('input', () => {
+      this.enteredPin = pinInput.value;
     });
 
     this.loginEl.querySelectorAll<HTMLButtonElement>('[data-job]').forEach((btn) => {
@@ -461,9 +482,61 @@ export class HudController {
     form?.addEventListener('submit', (e) => {
       e.preventDefault();
       const val = (nameInput?.value ?? '').trim() || 'TamagoHero';
+      const pinVal = (pinInput?.value ?? '').trim();
+      this.authErrorMsg = '';
       sound.levelUp();
       this.enteredName = val;
-      this.net.join(val, this.selectedStarterJob);
+      this.enteredPin = pinVal;
+      this.net.join(val, this.selectedStarterJob, pinVal || undefined);
+    });
+  }
+
+  public showAuthError(msg: string): void {
+    this.authErrorMsg = msg;
+    this.renderLoginScreen();
+  }
+
+  public updateTowerState(tower: TowerStatePayload): void {
+    this.towerState = tower;
+    this.renderTowerBanner();
+  }
+
+  public updateLeaderboard(entries: LeaderboardEntry[]): void {
+    this.leaderboard = entries;
+    if (this.openWin === 'worldmap' && this.worldTab === 'leaderboard') {
+      this.renderWindow();
+    }
+  }
+
+  private renderTowerBanner(): void {
+    if (!this.self || this.self.mapId !== 'endless_tower' || !this.towerState) {
+      this.towerBannerEl.innerHTML = '';
+      return;
+    }
+    const t = this.towerState;
+    this.towerBannerEl.innerHTML = `
+      <div class="tower-banner">
+        <div>
+          <div style="font-family:'Fredoka',sans-serif;font-size:15px;color:#ffd166;">🏆 ${t.title}</div>
+          <div style="font-size:11.5px;color:#e2e8f0;font-weight:700;">
+            ${t.cleared ? '✅ Floor Cleared! Claimed Bonus EXP & Zeny!' : `Monsters Remaining: ${t.remainingMobs}`}
+          </div>
+        </div>
+        ${
+          t.cleared
+            ? `<button class="mini-btn green" data-tower-next>▶ ${t.floor >= 20 ? 'Restart 1F' : `Advance to ${t.floor + 1}F`}</button>`
+            : ''
+        }
+        <button class="mini-btn" data-tower-restart title="Reset to Floor 1F">↺ 1F</button>
+      </div>
+    `;
+    this.towerBannerEl.querySelector('[data-tower-next]')?.addEventListener('click', () => {
+      sound.warp();
+      this.net.towerAction('next');
+    });
+    this.towerBannerEl.querySelector('[data-tower-restart]')?.addEventListener('click', () => {
+      sound.click();
+      this.net.towerAction('restart');
     });
   }
 
@@ -479,6 +552,7 @@ export class HudController {
     this.renderBasicHud();
     this.renderHotbar();
     this.renderQuestTracker();
+    this.renderTowerBanner();
     this.renderRespawn();
     if (this.openWin !== 'none') {
       this.renderWindow();
@@ -573,6 +647,7 @@ export class HudController {
     const bexpPct = Math.max(0, Math.min(100, (s.baseExp / Math.max(1, s.baseExpNext)) * 100));
     const jexpPct = Math.max(0, Math.min(100, (s.jobExp / Math.max(1, s.jobExpNext)) * 100));
     const hasStatPts = s.statPoints >= 2;
+    const hasSkillPts = s.skillPoints >= 1;
 
     this.basicEl.innerHTML = `
       <div class="hud-basic-top">
@@ -622,10 +697,13 @@ export class HudController {
           Stats${hasStatPts ? '<span class="pill-dot"></span>' : ''}
         </button>
         <button class="hud-pill-btn ${this.openWin === 'inventory' ? 'active' : ''}" data-win="inventory">Bag</button>
-        <button class="hud-pill-btn ${this.openWin === 'skills' ? 'active' : ''}" data-win="skills">Skills</button>
+        <button class="hud-pill-btn ${this.openWin === 'skills' ? 'active' : ''}" data-win="skills">
+          Skills${hasSkillPts ? '<span class="pill-dot"></span>' : ''}
+        </button>
         <button class="hud-pill-btn ${this.openWin === 'quests' ? 'active' : ''}" data-win="quests">Quests</button>
         <button class="hud-pill-btn" data-act="sit">${s.sitting ? 'Stand' : 'Sit'}</button>
-        <button class="hud-pill-btn" data-act="mute">${sound.muted ? '🔇' : '🔊'}</button>
+        <button class="hud-pill-btn" data-act="bgm" title="Toggle Biome Music">${sound.bgmMuted ? '🎵✕' : '🎵'}</button>
+        <button class="hud-pill-btn" data-act="mute" title="Mute All Sound">${sound.muted ? '🔇' : '🔊'}</button>
       </div>
     `;
 
@@ -635,6 +713,10 @@ export class HudController {
     this.basicEl.querySelector('[data-act="sit"]')?.addEventListener('click', () => {
       sound.click();
       this.net.toggleSit();
+    });
+    this.basicEl.querySelector('[data-act="bgm"]')?.addEventListener('click', () => {
+      sound.toggleBgm();
+      this.renderBasicHud();
     });
     this.basicEl.querySelector('[data-act="mute"]')?.addEventListener('click', () => {
       sound.muted = !sound.muted;
@@ -787,7 +869,13 @@ export class HudController {
                 <div class="stat-row"><span>Evasion FLEE</span><span>${d.flee}</span></div>
                 <div class="stat-row"><span>Critical CRIT</span><span>${d.crit}%</span></div>
                 <div class="stat-row"><span>Boss DMG Bonus</span><span>+${d.bossDmgPct ?? 0}%</span></div>
+                <div class="stat-row"><span>Double Strike</span><span>${d.doubleAttackChance ?? 0}%</span></div>
               </div>
+            </div>
+            <div style="margin-top:12px;padding-top:10px;border-top:2px solid #e6d2aa;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:800;color:#4f3d2b;">${s.hasPin ? '🔒 PIN Protected' : '🔓 Protect Character with PIN:'}</span>
+              <input id="status-pin-input" class="ro-input" style="padding:5px 10px;font-size:12.5px;max-width:170px;" type="password" maxlength="16" placeholder="New 4+ char PIN" />
+              <button class="mini-btn gold" id="btn-save-pin">${s.hasPin ? 'Update PIN' : 'Set PIN'}</button>
             </div>
           </div>
         </div>
@@ -798,6 +886,12 @@ export class HudController {
           this.net.statUp(btn.dataset.stat as StatKey);
         });
       });
+      this.windowHostEl.querySelector('#btn-save-pin')?.addEventListener('click', () => {
+        const inp = this.windowHostEl.querySelector<HTMLInputElement>('#status-pin-input');
+        sound.click();
+        this.net.setPin(inp?.value ?? '');
+        if (inp) inp.value = '';
+      });
     } else if (this.openWin === 'inventory') {
       const slots: { key: EquipSlot; label: string }[] = [
         { key: 'weapon', label: 'Weapon' },
@@ -805,72 +899,137 @@ export class HudController {
         { key: 'headgear', label: 'Headgear' },
         { key: 'accessory', label: 'Accessory' },
       ];
-      this.windowHostEl.innerHTML = `
-        <div class="ro-window wide">
-          <div class="ro-win-head">
-            <h3 class="ro-win-title">🎒 Equipment, Cards & Backpack (🪙 ${s.zeny.toLocaleString()}z)</h3>
-            <button class="ro-close" data-close>✕</button>
-          </div>
-          <div class="ro-win-body">
-            <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">Equipped Gear (Refine & Slot Cards at Vulcan Chick!)</div>
-            <div class="equip-grid">
-              ${slots
-                .map((sl) => {
-                  const itemId = s.equipment[sl.key];
-                  const item = itemId ? ITEMS[itemId] : null;
-                  const refLv = s.equipmentRefines?.[sl.key] ?? 0;
-                  const cardId = s.equipmentCards?.[sl.key];
-                  const card = cardId ? ITEMS[cardId] : null;
-                  return `
-                    <div class="equip-card">
-                      <span style="font-size:26px;">${item ? item.icon : '▫️'}</span>
-                      <div style="flex:1;min-width:0;">
-                        <div style="font-size:10.5px;color:#786552;font-weight:800;">${sl.label}</div>
-                        <div style="font-weight:800;font-size:13px;">
-                          ${refLv > 0 ? `<span class="refine-badge ${refLv >= 7 ? 'high' : ''}">+${refLv}</span>` : ''}
-                          ${item ? item.name : 'Empty'}
-                        </div>
-                        ${card ? `<div class="card-tag">🃏 ${card.name} (${card.cardEffect?.summary})</div>` : ''}
-                      </div>
-                      ${item ? `<button class="mini-btn" data-unequip="${sl.key}">Remove</button>` : ''}
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
-
-            <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">Backpack (${s.inventory.length} stacks)</div>
-            <div class="inv-grid">
-              ${
-                s.inventory.length === 0
-                  ? '<div style="grid-column:1/-1;color:#7a6754;padding:12px;">Your backpack is empty!</div>'
-                  : s.inventory
-                      .map((entry) => {
-                        const item = ITEMS[entry.itemId];
-                        if (!item) return '';
-                        const actLabel =
-                          item.category === 'equipment'
-                            ? 'Equip'
-                            : item.category === 'consumable'
-                              ? 'Use'
-                              : null;
-                        return `
-                          <div class="inv-card" style="${item.category === 'card' ? 'border-color:#c084fc;background:#faf5ff;' : ''}">
-                            <span style="font-size:24px;">${item.icon}</span>
-                            <div style="flex:1;min-width:0;">
-                              <div style="font-weight:800;font-size:13px;">${item.name} <span style="color:#3867d6;">x${entry.quantity}</span></div>
-                              <div style="font-size:11px;color:#6c5c4c;">${item.description}</div>
-                            </div>
-                            ${actLabel ? `<button class="mini-btn green" data-use="${item.id}">${actLabel}</button>` : ''}
-                          </div>
-                        `;
-                      })
-                      .join('')
-              }
-            </div>
-          </div>
+      const bagTabBar = `
+        <div class="tab-bar">
+          <button class="tab-btn ${this.bagTab === 'bag' ? 'active' : ''}" data-bag-tab="bag">🎒 Gear & Backpack</button>
+          <button class="tab-btn ${this.bagTab === 'pets' ? 'active' : ''}" data-bag-tab="pets">🐾 Cute Pets (${s.ownedPets?.length ?? 0}/4)</button>
         </div>
       `;
+
+      if (this.bagTab === 'pets') {
+        this.windowHostEl.innerHTML = `
+          <div class="ro-window wide">
+            <div class="ro-win-head">
+              <h3 class="ro-win-title">🐾 Cute Pet Companions</h3>
+              <button class="ro-close" data-close>✕</button>
+            </div>
+            <div class="ro-win-body">
+              ${bagTabBar}
+              <div style="font-size:12px;color:#5a4632;font-weight:700;margin-bottom:10px;">
+                💡 Buy Taming Treats at Pippin's Shop or hunt monsters for drops, then click "Adopt" in your Bag! Your active Pet follows you in multiplayer and grants passive bonuses!
+              </div>
+              <div class="pet-grid">
+                ${PET_ORDER.map((pid) => {
+                  const pet = PETS[pid];
+                  const owned = s.ownedPets?.includes(pid);
+                  const isActive = s.activePetId === pid;
+                  const treat = ITEMS[pet.tameItemId];
+                  return `
+                    <div class="pet-card ${isActive ? 'active' : ''}" style="opacity:${owned ? '1' : '0.74'};">
+                      <img src="/assets/monsters/${pet.spriteKey}.png" alt="${pet.name}" />
+                      <div style="flex:1;">
+                        <div style="font-family:'Fredoka',sans-serif;font-size:14.5px;">${pet.name}</div>
+                        <div style="font-size:11px;color:#5e4d3e;margin:2px 0;">${pet.description}</div>
+                        <div style="font-size:11px;font-weight:800;color:#2b8a3e;margin-bottom:6px;">✨ ${pet.summary}</div>
+                        ${
+                          owned
+                            ? isActive
+                              ? `<button class="mini-btn" data-pet-set="">Rest Pet</button>`
+                              : `<button class="mini-btn green" data-pet-set="${pid}">🐾 Summon!</button>`
+                            : `<span style="font-size:11px;font-weight:800;color:#8c5200;">Needs: ${treat?.icon} ${treat?.name}</span>`
+                        }
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        this.windowHostEl.innerHTML = `
+          <div class="ro-window wide">
+            <div class="ro-win-head">
+              <h3 class="ro-win-title">🎒 Equipment, Cards & Backpack (🪙 ${s.zeny.toLocaleString()}z)</h3>
+              <button class="ro-close" data-close>✕</button>
+            </div>
+            <div class="ro-win-body">
+              ${bagTabBar}
+              <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">Equipped Gear (Visual Headgears show live on your Chick!)</div>
+              <div class="equip-grid">
+                ${slots
+                  .map((sl) => {
+                    const itemId = s.equipment[sl.key];
+                    const item = itemId ? ITEMS[itemId] : null;
+                    const refLv = s.equipmentRefines?.[sl.key] ?? 0;
+                    const cardId = s.equipmentCards?.[sl.key];
+                    const card = cardId ? ITEMS[cardId] : null;
+                    return `
+                      <div class="equip-card">
+                        <span style="font-size:26px;">${item ? item.icon : '▫️'}</span>
+                        <div style="flex:1;min-width:0;">
+                          <div style="font-size:10.5px;color:#786552;font-weight:800;">${sl.label}</div>
+                          <div style="font-weight:800;font-size:13px;">
+                            ${refLv > 0 ? `<span class="refine-badge ${refLv >= 7 ? 'high' : ''}">+${refLv}</span>` : ''}
+                            ${item ? item.name : 'Empty'}
+                          </div>
+                          ${card ? `<div class="card-tag">🃏 ${card.name} (${card.cardEffect?.summary})</div>` : ''}
+                        </div>
+                        ${item ? `<button class="mini-btn" data-unequip="${sl.key}">Remove</button>` : ''}
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+
+              <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">Backpack (${s.inventory.length} stacks)</div>
+              <div class="inv-grid">
+                ${
+                  s.inventory.length === 0
+                    ? '<div style="grid-column:1/-1;color:#7a6754;padding:12px;">Your backpack is empty!</div>'
+                    : s.inventory
+                        .map((entry) => {
+                          const item = ITEMS[entry.itemId];
+                          if (!item) return '';
+                          const actLabel =
+                            item.category === 'equipment'
+                              ? 'Equip'
+                              : item.category === 'consumable'
+                                ? 'Use'
+                                : item.category === 'tame'
+                                  ? 'Adopt!'
+                                  : null;
+                          return `
+                            <div class="inv-card" style="${item.category === 'card' ? 'border-color:#c084fc;background:#faf5ff;' : item.category === 'tame' ? 'border-color:#52b788;background:#f0fdf4;' : ''}">
+                              <span style="font-size:24px;">${item.icon}</span>
+                              <div style="flex:1;min-width:0;">
+                                <div style="font-weight:800;font-size:13px;">${item.name} <span style="color:#3867d6;">x${entry.quantity}</span></div>
+                                <div style="font-size:11px;color:#6c5c4c;">${item.description}</div>
+                              </div>
+                              ${actLabel ? `<button class="mini-btn green" data-use="${item.id}">${actLabel}</button>` : ''}
+                            </div>
+                          `;
+                        })
+                        .join('')
+                }
+              </div>
+            </div>
+          </div>
+        `;
+      }
+      this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-bag-tab]').forEach((b) => {
+        b.addEventListener('click', () => {
+          sound.click();
+          this.bagTab = b.dataset.bagTab as 'bag' | 'pets';
+          this.renderWindow();
+        });
+      });
+      this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-pet-set]').forEach((b) => {
+        b.addEventListener('click', () => {
+          sound.heal();
+          this.net.setPet(b.dataset.petSet || null);
+        });
+      });
       this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-use]').forEach((b) => {
         b.addEventListener('click', () => {
           sound.click();
@@ -885,38 +1044,77 @@ export class HudController {
       });
     } else if (this.openWin === 'skills') {
       const skills = getSkillsForJob(s.job);
+      const activeSkills = skills.filter((sk) => !sk.isPassive);
+      const passiveSkills = skills.filter((sk) => sk.isPassive);
       this.windowHostEl.innerHTML = `
-        <div class="ro-window">
+        <div class="ro-window wide">
           <div class="ro-win-head">
-            <h3 class="ro-win-title">✨ Skills & Elements — ${JOBS[s.job].name}</h3>
+            <h3 class="ro-win-title">✨ Skill Tree & Passives — ${JOBS[s.job].name}</h3>
             <button class="ro-close" data-close>✕</button>
           </div>
           <div class="ro-win-body">
-            <div style="font-size:11.5px;background:#eef6ff;border:1.5px solid #a5d8ff;border-radius:10px;padding:7px 10px;margin-bottom:10px;font-weight:700;color:#1b4372;">
-              💡 Elemental Advantage: 🔥 Fire → 🌿 Earth (1.5x) · 💧 Water → 🔥 Fire (1.5x) · ⚡ Wind → 💧 Water (1.5x) · ✨ Holy → 🌑 Shadow (1.6x)
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;background:#fff8db;border:2px solid #e7c067;padding:8px 12px;border-radius:11px;">
+              <span style="font-size:12px;font-weight:700;">💡 🔥 Fire→🌿 Earth · 💧 Water→🔥 Fire · ⚡ Wind→💧 Water · ✨ Holy→🌑 Shadow</span>
+              <span style="font-family:'Fredoka',sans-serif;color:#b85c00;white-space:nowrap;">Skill Points: ${s.skillPoints}</span>
             </div>
-            ${skills
+
+            <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">⚔️ Active Job Skills (Max Lv 5)</div>
+            ${activeSkills
               .map((sk) => {
                 const el = ELEMENT_META[sk.element];
+                const lv = s.learnedSkills[sk.id] ?? 0;
+                const maxLv = sk.maxLevel ?? 5;
+                const canUp = s.skillPoints >= 1 && lv < maxLv;
+                const effPct = Math.round(getSkillEffectiveMultiplier(sk, Math.max(1, lv)) * 100);
                 return `
-                  <div class="inv-card" style="margin-bottom:9px;">
+                  <div class="inv-card" style="margin-bottom:8px;">
                     <span style="font-size:28px;">${sk.icon}</span>
                     <div style="flex:1;">
                       <div style="font-weight:800;font-size:14px;">
-                        ${sk.name}
-                        <span style="font-size:11px;color:#4f3d2b;background:#f4e8cd;padding:1px 6px;border-radius:6px;margin-left:4px;">${el.icon} ${el.label}</span>
-                        <span style="color:#3867d6;font-size:12px;"> (${sk.spCost} SP${sk.zenyCost ? ` · ${sk.zenyCost}z` : ''})</span>
+                        ${sk.name} <span class="refine-badge">Lv.${lv}/${maxLv}</span>
+                        <span style="font-size:11px;color:#4f3d2b;background:#f4e8cd;padding:1px 6px;border-radius:6px;">${el.icon} ${el.label}</span>
+                        <span style="color:#3867d6;font-size:12px;"> (${sk.spCost} SP · ${effPct}% Power)</span>
                       </div>
                       <div style="font-size:12px;color:#665748;">${sk.description}</div>
                     </div>
-                    <button class="mini-btn gold" data-cast="${sk.id}">Cast</button>
+                    <div style="display:flex;gap:6px;">
+                      <button class="stat-up-btn" data-skill-up="${sk.id}" ${canUp ? '' : 'disabled'}>+1 Up</button>
+                      <button class="mini-btn gold" data-cast="${sk.id}">Cast</button>
+                    </div>
                   </div>
                 `;
               })
               .join('')}
+
+            <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin:12px 0 6px;">🌟 Passive Mastery Skills (Always Active!)</div>
+            <div class="inv-grid">
+              ${passiveSkills
+                .map((sk) => {
+                  const lv = s.learnedSkills[sk.id] ?? 0;
+                  const maxLv = sk.maxLevel ?? 5;
+                  const canUp = s.skillPoints >= 1 && lv < maxLv;
+                  return `
+                    <div class="inv-card">
+                      <span style="font-size:26px;">${sk.icon}</span>
+                      <div style="flex:1;">
+                        <div style="font-weight:800;font-size:13px;">${sk.name} <span class="refine-badge ${lv >= 5 ? 'high' : ''}">Lv.${lv}/${maxLv}</span></div>
+                        <div style="font-size:11px;color:#665748;">${sk.description}</div>
+                      </div>
+                      <button class="stat-up-btn" data-skill-up="${sk.id}" ${canUp ? '' : 'disabled'}>+1</button>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
           </div>
         </div>
       `;
+      this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-skill-up]').forEach((b) => {
+        b.addEventListener('click', () => {
+          sound.levelUp();
+          this.net.skillUp(b.dataset.skillUp!);
+        });
+      });
       this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-cast]').forEach((b) => {
         b.addEventListener('click', () => {
           this.net.castSkill(b.dataset.cast!, this.scene.getSelectedTargetUid());
@@ -965,62 +1163,114 @@ export class HudController {
         </div>
       `;
     } else if (this.openWin === 'worldmap') {
-      this.windowHostEl.innerHTML = `
-        <div class="ro-window wide">
-          <div class="ro-win-head">
-            <h3 class="ro-win-title">🗺️ Tamago Kingdom World Map & Live MVP Tracker</h3>
-            <button class="ro-close" data-close>✕</button>
-          </div>
-          <div class="ro-win-body">
-            <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;">🌍 Escalating Progression Ladder (6 Maps)</div>
-            <div class="world-map-grid">
-              ${MAP_ORDER.map((mid) => {
-                const m = MAPS[mid];
-                const discovered = s.discoveredMaps.includes(mid);
-                const isHere = s.mapId === mid;
-                const mobNames = m.monsterSpawns.map((ms) => `${MONSTERS[ms.defId].name} (Lv.${MONSTERS[ms.defId].level})`).join(', ');
-                return `
-                  <div class="map-node-card ${isHere ? 'current' : ''} ${discovered ? '' : 'locked'}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
-                      <strong style="font-family:'Fredoka',sans-serif;font-size:14px;">${m.tier === 0 ? '🏰' : `T${m.tier}`} ${m.name.split(' (')[0]}</strong>
-                      <span class="zone-badge ${m.safeZone ? 'safe' : 'combat'}">${m.recommendedLv}</span>
-                    </div>
-                    <div style="font-size:11.5px;color:#5e4d3e;margin:4px 0;">${m.subtitle}</div>
-                    <div style="font-size:11px;color:#3f553c;font-weight:700;">${mobNames || 'Safe Town · Kafra, Job Master, Shop, Quest & Blacksmith'}</div>
-                    <div style="margin-top:6px;font-size:11px;font-weight:800;color:${isHere ? '#244594' : discovered ? '#2b8a3e' : '#868e96'};">
-                      ${isHere ? '📍 You are here' : discovered ? '✓ Discovered (Kafra Warp Unlocked)' : '🔒 Walk through portal to discover'}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-
-            <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;">👑 Live MVP & Mini-Boss Status</div>
-            ${
-              this.bossStatuses.length === 0
-                ? '<div style="font-size:12px;color:#6c5c4c;">Loading boss status...</div>'
-                : this.bossStatuses
-                    .map(
-                      (b) => `
-                  <div class="boss-row">
-                    <div style="display:flex;align-items:center;gap:10px;">
-                      <img src="/assets/monsters/mob_${b.defId}.png" style="width:42px;height:42px;object-fit:contain;" />
-                      <div>
-                        <div style="font-family:'Fredoka',sans-serif;font-size:14px;">${b.isMvp ? '👑 ' : '⭐ '}${b.name} (Lv.${b.level})</div>
-                        <div style="font-size:11.5px;color:#645444;">Location: <strong>${b.mapName}</strong></div>
-                      </div>
-                    </div>
-                    <span class="${b.alive ? 'status-alive' : 'status-dead'}">
-                      ${b.alive ? '● ALIVE NOW' : `⏳ Respawns in ${b.respawnInSec}s`}
-                    </span>
-                  </div>
-                `,
-                    )
-                    .join('')
-            }
-          </div>
+      const tabBar = `
+        <div class="tab-bar">
+          <button class="tab-btn ${this.worldTab === 'map' ? 'active' : ''}" data-world-tab="map">🗺️ World Map & Live MVPs</button>
+          <button class="tab-btn ${this.worldTab === 'leaderboard' ? 'active' : ''}" data-world-tab="leaderboard">🏆 Endless Tower Leaderboard</button>
         </div>
       `;
+      if (this.worldTab === 'leaderboard') {
+        this.windowHostEl.innerHTML = `
+          <div class="ro-window wide">
+            <div class="ro-win-head">
+              <h3 class="ro-win-title">🏆 Endless Tower & Hero Leaderboard</h3>
+              <button class="ro-close" data-close>✕</button>
+            </div>
+            <div class="ro-win-body">
+              ${tabBar}
+              <div style="font-size:12px;color:#5a4632;font-weight:700;margin-bottom:10px;">
+                Enter the golden <strong>Endless Tower</strong> portal on the West side of Tamago Prontera! Clear 10F for the <strong>🌸 Sakura Blossom Crown</strong> and 20F for the <strong>👼 Celestial Angel Halo</strong>!
+              </div>
+              ${
+                this.leaderboard.length === 0
+                  ? '<div style="padding:12px;color:#7a6754;">No climbers ranked yet — be the first!</div>'
+                  : this.leaderboard
+                      .map((entry, idx) => {
+                        const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+                        return `
+                          <div class="lb-row">
+                            <span style="font-family:'Fredoka',sans-serif;font-size:16px;width:30px;">${medal}</span>
+                            <img src="/assets/characters/${entry.job}_front.png" style="width:40px;height:40px;object-fit:contain;" />
+                            <div style="flex:1;">
+                              <div style="font-family:'Fredoka',sans-serif;font-size:14.5px;">${this.escapeHtml(entry.name)}</div>
+                              <div style="font-size:11.5px;color:#625242;">${JOBS[entry.job].name} · Base Lv.${entry.baseLv}</div>
+                            </div>
+                            <span class="zone-badge safe">🏆 Best: ${entry.highestTowerFloor}F</span>
+                          </div>
+                        `;
+                      })
+                      .join('')
+              }
+            </div>
+          </div>
+        `;
+      } else {
+        this.windowHostEl.innerHTML = `
+          <div class="ro-window wide">
+            <div class="ro-win-head">
+              <h3 class="ro-win-title">🗺️ Tamago Kingdom World Map & Live MVP Tracker</h3>
+              <button class="ro-close" data-close>✕</button>
+            </div>
+            <div class="ro-win-body">
+              ${tabBar}
+              <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;">🌍 Escalating Progression Ladder (7 Zones)</div>
+              <div class="world-map-grid">
+                ${MAP_ORDER.map((mid) => {
+                  const m = MAPS[mid];
+                  const discovered = s.discoveredMaps.includes(mid);
+                  const isHere = s.mapId === mid;
+                  const mobNames = m.monsterSpawns.map((ms) => `${MONSTERS[ms.defId].name} (Lv.${MONSTERS[ms.defId].level})`).join(', ');
+                  return `
+                    <div class="map-node-card ${isHere ? 'current' : ''} ${discovered ? '' : 'locked'}">
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <strong style="font-family:'Fredoka',sans-serif;font-size:14px;">${m.id === 'endless_tower' ? '🏆' : m.tier === 0 ? '🏰' : `T${m.tier}`} ${m.name.split(' (')[0]}</strong>
+                        <span class="zone-badge ${m.safeZone ? 'safe' : 'combat'}">${m.recommendedLv}</span>
+                      </div>
+                      <div style="font-size:11.5px;color:#5e4d3e;margin:4px 0;">${m.subtitle}</div>
+                      <div style="font-size:11px;color:#3f553c;font-weight:700;">${mobNames || (m.id === 'endless_tower' ? '20-Floor Co-op Boss Rush Arena' : 'Safe Town · 5 NPCs')}</div>
+                      <div style="margin-top:6px;font-size:11px;font-weight:800;color:${isHere ? '#244594' : discovered ? '#2b8a3e' : '#868e96'};">
+                        ${isHere ? '📍 You are here' : discovered ? '✓ Discovered (Kafra Warp Unlocked)' : '🔒 Walk through portal to discover'}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+
+              <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;">👑 Live MVP & Mini-Boss Status</div>
+              ${
+                this.bossStatuses.length === 0
+                  ? '<div style="font-size:12px;color:#6c5c4c;">Loading boss status...</div>'
+                  : this.bossStatuses
+                      .map(
+                        (b) => `
+                    <div class="boss-row">
+                      <div style="display:flex;align-items:center;gap:10px;">
+                        <img src="/assets/monsters/mob_${b.defId}.png" style="width:42px;height:42px;object-fit:contain;" />
+                        <div>
+                          <div style="font-family:'Fredoka',sans-serif;font-size:14px;">${b.isMvp ? '👑 ' : '⭐ '}${b.name} (Lv.${b.level})</div>
+                          <div style="font-size:11.5px;color:#645444;">Location: <strong>${b.mapName}</strong></div>
+                        </div>
+                      </div>
+                      <span class="${b.alive ? 'status-alive' : 'status-dead'}">
+                        ${b.alive ? '● ALIVE NOW' : `⏳ Respawns in ${b.respawnInSec}s`}
+                      </span>
+                    </div>
+                  `,
+                      )
+                      .join('')
+              }
+            </div>
+          </div>
+        `;
+      }
+      this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-world-tab]').forEach((b) => {
+        b.addEventListener('click', () => {
+          sound.click();
+          this.worldTab = b.dataset.worldTab as 'map' | 'leaderboard';
+          if (this.worldTab === 'leaderboard') this.net.requestLeaderboard();
+          this.renderWindow();
+        });
+      });
     } else if (this.openWin === 'npc' && this.activeNpc) {
       this.renderNpcModal(this.activeNpc, s);
     }
@@ -1462,6 +1712,7 @@ export class HudController {
             cavern: '#273454',
             desert: '#e8bc6d',
             citadel: '#2d2342',
+            tower: '#c7ddfa',
           };
           ctx.fillStyle = bgMap[map.theme] ?? '#7ac962';
           ctx.fillRect(0, 0, cw, ch);
