@@ -1,19 +1,28 @@
 import crypto from 'node:crypto';
 import {
   computeDerivedStats,
+  CRAFT_RECIPES,
   getBaseExpForNextLevel,
+  getElementMultiplier,
   getJobExpForNextLevel,
+  getRefineCost,
+  getRefineSuccessRate,
   getStatUpgradeCost,
   ITEMS,
   JOBS,
   MAPS,
   MONSTERS,
   QUESTS,
+  SCOUT_SHOP_STOCK,
   SHOP_STOCK,
   SKILLS,
+  type BossStatusEntry,
+  type BossTelegraphEvent,
   type ChatMessage,
   type CombatEvent,
   type Direction,
+  type ElementType,
+  type EquipSlot,
   type GroundLoot,
   type JobId,
   type MapId,
@@ -41,6 +50,17 @@ interface RuntimePlayer {
   lastPortalTime: number;
 }
 
+interface PendingTelegraph {
+  uid: string;
+  x: number;
+  y: number;
+  radius: number;
+  damageMult: number;
+  label: string;
+  color: string;
+  resolveAt: number;
+}
+
 interface RuntimeMonster extends MonsterInstance {
   spawnX: number;
   spawnY: number;
@@ -52,6 +72,10 @@ interface RuntimeMonster extends MonsterInstance {
   wanderTargetY: number;
   nextWanderTime: number;
   lastAttackTime: number;
+  lastTelegraphTime: number;
+  pendingTelegraph: PendingTelegraph | null;
+  summonedAdds: boolean;
+  isTemporaryAdd?: boolean;
   respawnAt: number;
 }
 
@@ -73,25 +97,21 @@ function directionFromDelta(dx: number, dy: number): { dir: Direction; flipX: bo
   const absX = Math.abs(dx);
   const absY = Math.abs(dy);
   if (absX < 0.01 && absY < 0.01) return { dir: 'front', flipX: false };
-  // Facing up -> back
   if (dy < 0 && absY > absX * 1.15) return { dir: 'back', flipX: false };
-  // Facing down -> front or 3/4
   if (dy > 0 && absY > absX * 1.5) return { dir: 'front', flipX: false };
   if (dy > 0 && absX >= absY * 0.4 && absX <= absY * 1.6) {
-    // 3/4 view in ref sheet faces slightly right!
     return { dir: 'threequarter', flipX: dx < 0 };
   }
-  // Mostly horizontal (or slightly up-diagonal) -> side view (faces right in ref sheet)
   return { dir: 'side', flipX: dx < 0 };
 }
 
 export class GameWorld {
-  private players = new Map<string, RuntimePlayer>(); // socketId -> RuntimePlayer
-  private monsters = new Map<string, RuntimeMonster>(); // uid -> RuntimeMonster
-  private loots = new Map<string, GroundLoot>(); // uid -> GroundLoot
+  private players = new Map<string, RuntimePlayer>();
+  private monsters = new Map<string, RuntimeMonster>();
+  private loots = new Map<string, GroundLoot>();
   private tickHandle: NodeJS.Timeout | null = null;
   private lastTickTime = Date.now();
-  private snapshotCounter = 0;
+  private tickCount = 0;
 
   constructor(
     private store: CharacterStore,
@@ -113,6 +133,7 @@ export class GameWorld {
             defId: spawner.defId,
             name: def.name,
             level: def.level,
+            element: def.element,
             mapId: map.id,
             x: sx,
             y: sy,
@@ -120,6 +141,7 @@ export class GameWorld {
             maxHp: def.maxHp,
             flipX: Math.random() < 0.5,
             isMvp: def.isMvp,
+            isMiniBoss: def.isMiniBoss,
             state: 'idle',
             targetPlayerId: null,
             spawnX: sx,
@@ -132,6 +154,9 @@ export class GameWorld {
             wanderTargetY: sy,
             nextWanderTime: Date.now() + 1000 + Math.random() * 3500,
             lastAttackTime: 0,
+            lastTelegraphTime: 0,
+            pendingTelegraph: null,
+            summonedAdds: false,
             respawnAt: 0,
           });
         }
@@ -153,6 +178,26 @@ export class GameWorld {
     this.store.flush();
   }
 
+  public getBossStatuses(): BossStatusEntry[] {
+    const now = Date.now();
+    const out: BossStatusEntry[] = [];
+    for (const m of this.monsters.values()) {
+      if (!m.isMvp && !m.isMiniBoss) continue;
+      out.push({
+        defId: m.defId,
+        name: m.name,
+        level: m.level,
+        mapId: m.mapId,
+        mapName: MAPS[m.mapId].name.split(' (')[0],
+        isMvp: Boolean(m.isMvp),
+        alive: m.state !== 'dead',
+        respawnInSec: m.state === 'dead' ? Math.max(1, Math.ceil((m.respawnAt - now) / 1000)) : 0,
+      });
+    }
+    out.sort((a, b) => a.level - b.level);
+    return out;
+  }
+
   public toPublicPlayer(p: PlayerState): PublicPlayer {
     return {
       id: p.id,
@@ -169,6 +214,7 @@ export class GameWorld {
       baseLv: p.baseLv,
       hp: p.hp,
       maxHp: p.derived.maxHp,
+      weaponRefine: p.equipmentRefines?.weapon ?? 0,
       castingSkillId: p.castingSkillId,
       castEndTime: p.castEndTime,
       buffs: p.buffs,
@@ -176,7 +222,6 @@ export class GameWorld {
   }
 
   public addPlayer(socketId: string, name: string, starterJob: JobId): RuntimePlayer {
-    // If another socket had the same character name, kick old runtime entry cleanly
     const cleanKey = (name.trim().slice(0, 18) || 'TamagoChick').toLowerCase();
     for (const [sid, rp] of this.players.entries()) {
       if (rp.state.id === cleanKey) {
@@ -189,6 +234,7 @@ export class GameWorld {
     state.targetY = state.y;
     state.castingSkillId = null;
     state.castEndTime = 0;
+    this.refreshCollectAndExploreQuests(state);
 
     const rp: RuntimePlayer = {
       socketId,
@@ -228,6 +274,7 @@ export class GameWorld {
       monsters: this.getMonstersOnMap(mapId),
       loots: this.getLootsOnMap(mapId),
     });
+    this.cb.emitToSocket(rp.socketId, 'world:boss_status', this.getBossStatuses());
   }
 
   public getPublicPlayersOnMap(mapId: MapId): PublicPlayer[] {
@@ -249,6 +296,7 @@ export class GameWorld {
           defId: m.defId,
           name: m.name,
           level: m.level,
+          element: m.element,
           mapId: m.mapId,
           x: Math.round(m.x),
           y: Math.round(m.y),
@@ -256,6 +304,7 @@ export class GameWorld {
           maxHp: m.maxHp,
           flipX: m.flipX,
           isMvp: m.isMvp,
+          isMiniBoss: m.isMiniBoss,
           state: m.state,
           targetPlayerId: m.targetPlayerId,
         });
@@ -335,11 +384,9 @@ export class GameWorld {
       return;
     }
     const now = Date.now();
-    if ((rp.skillCooldowns[skillId] ?? 0) > now) {
-      return;
-    }
+    if ((rp.skillCooldowns[skillId] ?? 0) > now) return;
     if (rp.state.sp < skill.spCost) {
-      this.sendNotice(rp, 'Not enough SP! Sit down (Insert) or drink a Blue Potion.');
+      this.sendNotice(rp, 'Not enough SP! Sit down (X) or drink a Blue Potion.');
       return;
     }
     if (skill.zenyCost && rp.state.zeny < skill.zenyCost) {
@@ -347,13 +394,11 @@ export class GameWorld {
       return;
     }
 
-    // If enemy targeted skill and no target provided, auto-pick current target or nearest monster in range
     let resolvedTargetUid = targetUid ?? rp.targetMonsterUid;
     if (skill.targetType === 'enemy' || skill.targetType === 'aoe_enemy') {
       let target = resolvedTargetUid ? this.monsters.get(resolvedTargetUid) : undefined;
       if (!target || target.mapId !== rp.state.mapId || target.state === 'dead') {
-        // Find nearest monster on map within range + 90
-        let bestDist = skill.range + 110;
+        let bestDist = skill.range + 115;
         let best: RuntimeMonster | undefined;
         for (const m of this.monsters.values()) {
           if (m.mapId !== rp.state.mapId || m.state === 'dead') continue;
@@ -371,7 +416,6 @@ export class GameWorld {
         return;
       }
       if (dist(rp.state.x, rp.state.y, target.x, target.y) > skill.range + 45) {
-        // Walk closer first
         rp.targetMonsterUid = target.uid;
         rp.state.targetX = target.x;
         rp.state.targetY = target.y;
@@ -389,7 +433,6 @@ export class GameWorld {
     rp.state.targetY = rp.state.y;
 
     if (skill.castTimeMs > 0) {
-      // DEX speeds up cast time just like Ragnarok Online!
       const dexReduction = Math.max(0.45, 1 - rp.state.stats.dex * 0.012);
       const actualCastMs = Math.floor(skill.castTimeMs * dexReduction);
       rp.pendingCast = {
@@ -421,7 +464,7 @@ export class GameWorld {
 
     if (skill.isHeal) {
       const healAmount = Math.floor(
-        (rp.state.baseLv * 8 + rp.state.stats.int * 6 + rp.state.derived.matk * 1.4 + 28) *
+        (rp.state.baseLv * 10 + rp.state.stats.int * 7 + rp.state.derived.matk * 1.5 + 32) *
           skill.powerMultiplier,
       );
       rp.state.hp = Math.min(rp.state.derived.maxHp, rp.state.hp + healAmount);
@@ -484,7 +527,7 @@ export class GameWorld {
         } else {
           for (const m of this.monsters.values()) {
             if (m.mapId !== rp.state.mapId || m.state === 'dead') continue;
-            if (dist(primary.x, primary.y, m.x, m.y) <= 135) {
+            if (dist(primary.x, primary.y, m.x, m.y) <= 145) {
               hitTargets.push(m);
             }
           }
@@ -503,7 +546,7 @@ export class GameWorld {
     });
 
     for (const target of hitTargets) {
-      this.applyPlayerDamageToMonster(rp, target, skill.powerMultiplier, skill.isMagic, skill.vfx);
+      this.applyPlayerDamageToMonster(rp, target, skill.powerMultiplier, skill.isMagic, skill.element, skill.vfx);
     }
 
     this.syncSelf(rp);
@@ -514,13 +557,13 @@ export class GameWorld {
     monster: RuntimeMonster,
     multiplier: number,
     isMagic: boolean,
+    attackElement: ElementType,
     vfx?: CombatEvent['vfx'],
   ): void {
     const def = MONSTERS[monster.defId];
     const d = rp.state.derived;
     const isCrit = !isMagic && Math.random() * 100 < d.crit;
 
-    // Hit check (magic & crit never miss!)
     if (!isMagic && !isCrit) {
       const hitChance = clamp(88 + (d.hit - (80 + def.flee)), 45, 98);
       if (Math.random() * 100 > hitChance) {
@@ -540,18 +583,41 @@ export class GameWorld {
       ? d.matk + (rp.state.job === 'crusader' ? d.atk * 0.55 : 0)
       : d.atk + (rp.state.job === 'crusader' && vfx === 'grand_cross' ? d.matk * 0.55 : 0);
 
+    const elemMult = getElementMultiplier(attackElement, def.element);
+    const bossMult = def.isMvp || def.isMiniBoss ? 1 + (d.bossDmgPct ?? 0) / 100 : 1;
     const variance = 0.9 + Math.random() * 0.22;
-    let dmg = Math.floor(basePower * multiplier * variance);
+
+    let dmg = Math.floor(basePower * multiplier * elemMult * bossMult * variance);
     if (isCrit) {
       dmg = Math.floor(dmg * 1.48);
     } else {
-      dmg = Math.max(1, dmg - Math.floor(def.def * (isMagic ? 0.45 : 0.9)));
+      dmg = Math.max(1, dmg - Math.floor(def.def * (isMagic ? 0.42 : 0.85)));
     }
 
     monster.hp = Math.max(0, monster.hp - dmg);
     monster.targetPlayerId = rp.state.id;
     monster.state = 'chase';
 
+    // Assist AI! Nearby allies of the same species rush in!
+    if (def.assistRange && def.assistRange > 0) {
+      for (const ally of this.monsters.values()) {
+        if (ally.uid === monster.uid || ally.mapId !== monster.mapId || ally.state === 'dead') continue;
+        if (ally.defId === monster.defId && !ally.targetPlayerId) {
+          if (dist(monster.x, monster.y, ally.x, ally.y) <= def.assistRange) {
+            ally.targetPlayerId = rp.state.id;
+            ally.state = 'chase';
+          }
+        }
+      }
+    }
+
+    // Half-HP Boss Summon Phase (e.g. Emperor Bapho-Chick summons 2 Shadow Batlings!)
+    if (def.summonAtHalfHp && !monster.summonedAdds && monster.hp > 0 && monster.hp <= monster.maxHp * 0.5) {
+      monster.summonedAdds = true;
+      this.summonBossAdds(monster, def.summonAtHalfHp, rp.state.id);
+    }
+
+    const elementNote = elemMult >= 1.35 ? 'weakness' : elemMult <= 0.75 ? 'resist' : undefined;
     this.emitCombatEvent({
       type: isCrit ? 'crit' : 'damage',
       mapId: monster.mapId,
@@ -561,6 +627,7 @@ export class GameWorld {
       y: monster.y,
       amount: dmg,
       vfx,
+      elementNote,
     });
 
     if (monster.hp <= 0) {
@@ -568,31 +635,90 @@ export class GameWorld {
     }
   }
 
+  private summonBossAdds(boss: RuntimeMonster, addId: MonsterId, targetPlayerId: string): void {
+    const addDef = MONSTERS[addId];
+    if (!addDef) return;
+    const map = MAPS[boss.mapId];
+    for (let i = 0; i < 2; i++) {
+      const uid = `add_${crypto.randomUUID().slice(0, 8)}`;
+      const ax = clamp(boss.x + (i === 0 ? -90 : 90), 80, map.width - 80);
+      const ay = clamp(boss.y + 40, 80, map.height - 80);
+      this.monsters.set(uid, {
+        uid,
+        defId: addId,
+        name: addDef.name,
+        level: addDef.level,
+        element: addDef.element,
+        mapId: boss.mapId,
+        x: ax,
+        y: ay,
+        hp: addDef.maxHp,
+        maxHp: addDef.maxHp,
+        flipX: false,
+        state: 'chase',
+        targetPlayerId,
+        spawnX: ax,
+        spawnY: ay,
+        minX: boss.minX,
+        maxX: boss.maxX,
+        minY: boss.minY,
+        maxY: boss.maxY,
+        wanderTargetX: ax,
+        wanderTargetY: ay,
+        nextWanderTime: Date.now() + 2000,
+        lastAttackTime: 0,
+        lastTelegraphTime: 0,
+        pendingTelegraph: null,
+        summonedAdds: false,
+        isTemporaryAdd: true,
+        respawnAt: 0,
+      });
+    }
+    this.cb.emitToMap(boss.mapId, 'chat:message', {
+      id: crypto.randomUUID().slice(0, 8),
+      channel: 'system',
+      senderName: 'Boss Alert',
+      text: `😈 ${boss.name} summoned 2 ${addDef.name}s!`,
+      timestamp: Date.now(),
+    } satisfies ChatMessage);
+  }
+
   private handleMonsterDeath(killer: RuntimePlayer, monster: RuntimeMonster): void {
     const def = MONSTERS[monster.defId];
-    monster.state = 'dead';
-    monster.targetPlayerId = null;
-    monster.respawnAt = Date.now() + (def.isMvp ? 35000 : 8500);
+    monster.pendingTelegraph = null;
+
+    if (monster.isTemporaryAdd) {
+      this.monsters.delete(monster.uid);
+    } else {
+      monster.state = 'dead';
+      monster.targetPlayerId = null;
+      monster.summonedAdds = false;
+      monster.respawnAt = Date.now() + (def.isMvp ? 45000 : def.isMiniBoss ? 30000 : 8500);
+    }
+
     if (killer.targetMonsterUid === monster.uid) {
       killer.targetMonsterUid = null;
     }
 
-    // Award Base & Job EXP
-    this.grantExp(killer, def.baseExp, def.jobExp);
-
-    // Update Kill Quests
-    for (const qProgress of Object.values(killer.state.quests)) {
-      if (qProgress.turnedIn || qProgress.completed) continue;
-      const qDef = QUESTS[qProgress.questId];
-      if (!qDef || qDef.objective.type !== 'kill') continue;
-      if (qDef.objective.targetId === monster.defId) {
-        qProgress.progress = Math.min(qDef.objective.required, qProgress.progress + 1);
-        if (qProgress.progress >= qDef.objective.required) {
-          qProgress.completed = true;
-          this.sendNotice(killer, `Quest ready to turn in: "${qDef.title}"! Return to Captain Yolk.`);
+    // Co-op Party EXP Aura! Nearby allies on same map boost EXP (+20% per ally, max +60%) and share 40% EXP!
+    const nearbyAllies: RuntimePlayer[] = [];
+    for (const other of this.players.values()) {
+      if (other.socketId === killer.socketId) continue;
+      if (other.state.mapId === killer.state.mapId && other.state.hp > 0) {
+        if (dist(killer.state.x, killer.state.y, other.state.x, other.state.y) <= 480) {
+          nearbyAllies.push(other);
         }
       }
     }
+    const coopMult = 1 + Math.min(0.6, nearbyAllies.length * 0.2);
+    this.grantExp(killer, Math.floor(def.baseExp * coopMult), Math.floor(def.jobExp * coopMult));
+    for (const ally of nearbyAllies) {
+      this.grantExp(ally, Math.floor(def.baseExp * 0.45), Math.floor(def.jobExp * 0.45));
+      this.updateKillQuests(ally, monster.defId);
+      this.syncSelf(ally);
+    }
+
+    this.updateKillQuests(killer, monster.defId);
 
     // Spawn Zeny drop
     const zeny = def.zenyMin + Math.floor(Math.random() * (def.zenyMax - def.zenyMin + 1));
@@ -603,47 +729,99 @@ export class GameWorld {
       icon: '🪙',
     });
 
-    // Spawn item drops
+    // Spawn Item & Rare Card drops!
     for (const drop of def.drops) {
       if (Math.random() <= drop.chance) {
         const itemDef = ITEMS[drop.itemId];
         if (!itemDef) continue;
-        this.spawnLoot(
-          monster.mapId,
-          monster.x + (Math.random() * 54 - 27),
-          monster.y + (Math.random() * 44 - 22),
-          {
-            itemId: drop.itemId,
-            quantity: 1,
-            label: itemDef.name,
-            color: itemDef.color,
-            icon: itemDef.icon,
-          },
-        );
+        const isCard = itemDef.category === 'card';
+        const lx = monster.x + (Math.random() * 58 - 29);
+        const ly = monster.y + (Math.random() * 44 - 22);
+        this.spawnLoot(monster.mapId, lx, ly, {
+          itemId: drop.itemId,
+          quantity: 1,
+          label: itemDef.name,
+          color: itemDef.color,
+          icon: itemDef.icon,
+          isRareCard: isCard,
+        });
+        if (isCard) {
+          this.emitCombatEvent({
+            type: 'card_drop',
+            mapId: monster.mapId,
+            x: lx,
+            y: ly,
+            label: `🃏 ${itemDef.name}!`,
+          });
+          this.broadcastSystem(`🃏 RARE CARD DROP! ${killer.state.name} uncovered a [${itemDef.name}]!`);
+        }
       }
     }
 
-    if (def.isMvp) {
+    if (def.isMvp || def.isMiniBoss) {
       this.emitCombatEvent({
         type: 'mvp',
         mapId: monster.mapId,
         sourceId: killer.state.id,
         x: killer.state.x,
         y: killer.state.y,
-        label: `MVP! ${killer.state.name}`,
+        label: def.isMvp ? `👑 MVP! ${killer.state.name}` : `⭐ MINI-BOSS! ${killer.state.name}`,
       });
-      this.broadcastSystem(`👑 ${killer.state.name} defeated ${def.name} and claimed MVP glory!`);
+      this.broadcastSystem(`👑 ${killer.state.name} defeated ${def.name} in ${MAPS[monster.mapId].name.split(' (')[0]}!`);
+      this.cb.emitAll('world:boss_status', this.getBossStatuses());
     }
 
     this.store.savePlayer(killer.state);
     this.syncSelf(killer);
   }
 
+  private updateKillQuests(rp: RuntimePlayer, killedDefId: MonsterId): void {
+    for (const qProgress of Object.values(rp.state.quests)) {
+      if (qProgress.turnedIn || qProgress.completed) continue;
+      const qDef = QUESTS[qProgress.questId];
+      if (!qDef || qDef.objective.type !== 'kill') continue;
+      if (qDef.objective.targetId === killedDefId) {
+        qProgress.progress = Math.min(qDef.objective.required, qProgress.progress + 1);
+        if (qProgress.progress >= qDef.objective.required) {
+          qProgress.completed = true;
+          this.sendNotice(rp, `✅ Quest Ready: "${qDef.title}"! Turn it in for your reward!`);
+        }
+      }
+    }
+  }
+
+  private refreshCollectAndExploreQuests(state: PlayerState): void {
+    for (const qp of Object.values(state.quests)) {
+      if (qp.turnedIn) continue;
+      const qDef = QUESTS[qp.questId];
+      if (!qDef) continue;
+      if (qDef.objective.type === 'collect') {
+        const owned = state.inventory.find((i) => i.itemId === qDef.objective.targetId)?.quantity ?? 0;
+        qp.progress = Math.min(qDef.objective.required, owned);
+        qp.completed = owned >= qDef.objective.required;
+      } else if (qDef.objective.type === 'explore') {
+        const visited = state.discoveredMaps.includes(qDef.objective.targetId as MapId);
+        if (visited) {
+          qp.progress = 1;
+          qp.completed = true;
+        }
+      }
+    }
+  }
+
   private spawnLoot(
     mapId: MapId,
     x: number,
     y: number,
-    data: { itemId?: string; quantity?: number; zeny?: number; label: string; color: string; icon: string },
+    data: {
+      itemId?: string;
+      quantity?: number;
+      zeny?: number;
+      label: string;
+      color: string;
+      icon: string;
+      isRareCard?: boolean;
+    },
   ): void {
     const map = MAPS[mapId];
     const loot: GroundLoot = {
@@ -663,7 +841,7 @@ export class GameWorld {
     if (!rp || rp.state.hp <= 0) return;
     const loot = this.loots.get(lootUid);
     if (!loot || loot.mapId !== rp.state.mapId) return;
-    if (dist(rp.state.x, rp.state.y, loot.x, loot.y) > 155) {
+    if (dist(rp.state.x, rp.state.y, loot.x, loot.y) > 165) {
       rp.state.targetX = loot.x;
       rp.state.targetY = loot.y;
       return;
@@ -679,6 +857,7 @@ export class GameWorld {
       this.addItemToInventory(rp.state, loot.itemId, loot.quantity ?? 1);
       const item = ITEMS[loot.itemId];
       this.sendNotice(rp, `Picked up ${item?.name ?? loot.itemId}!`);
+      this.refreshCollectAndExploreQuests(rp.state);
     }
 
     this.store.savePlayer(rp.state);
@@ -806,12 +985,10 @@ export class GameWorld {
     if (invIdx === -1) return;
 
     const prevId = rp.state.equipment[item.slot];
-    // Remove 1 of new item from inventory
     rp.state.inventory[invIdx].quantity -= 1;
     if (rp.state.inventory[invIdx].quantity <= 0) {
       rp.state.inventory.splice(invIdx, 1);
     }
-    // Put previous equipped item back into inventory
     if (prevId) {
       this.addItemToInventory(rp.state, prevId, 1);
     }
@@ -822,7 +999,7 @@ export class GameWorld {
     this.syncSelf(rp);
   }
 
-  public handleUnequip(socketId: string, slot: keyof PlayerState['equipment']): void {
+  public handleUnequip(socketId: string, slot: EquipSlot): void {
     const rp = this.players.get(socketId);
     if (!rp) return;
     const itemId = rp.state.equipment[slot];
@@ -851,15 +1028,22 @@ export class GameWorld {
         | 'kafra_warp'
         | 'job_change'
         | 'shop_buy'
+        | 'scout_buy'
         | 'shop_sell'
         | 'shop_sell_junk'
         | 'quest_accept'
-        | 'quest_turnin';
+        | 'quest_turnin'
+        | 'blacksmith_refine'
+        | 'blacksmith_craft'
+        | 'blacksmith_slot_card';
       targetMapId?: MapId;
       jobId?: JobId;
       itemId?: string;
       quantity?: number;
       questId?: string;
+      slot?: EquipSlot;
+      recipeId?: string;
+      cardItemId?: string;
     },
   ): void {
     const rp = this.players.get(socketId);
@@ -876,11 +1060,11 @@ export class GameWorld {
           x: rp.state.x,
           y: rp.state.y,
           amount: rp.state.derived.maxHp,
-          label: 'Kafra Blessing!',
+          label: 'Full Recovery!',
           vfx: 'heal',
           isPlayerTarget: true,
         });
-        this.sendNotice(rp, 'Kafra Pip fully restored your HP & SP!');
+        this.sendNotice(rp, 'Your HP & SP were fully restored!');
         this.syncSelf(rp);
         break;
       }
@@ -895,6 +1079,15 @@ export class GameWorld {
         const destId = payload.targetMapId;
         if (!destId || !MAPS[destId]) return;
         const dest = MAPS[destId];
+        if (!rp.state.discoveredMaps.includes(destId)) {
+          this.sendNotice(rp, `Walk into ${dest.name.split(' (')[0]} on foot first to unlock this Kafra Warp!`);
+          return;
+        }
+        if (rp.state.zeny < dest.warpCost) {
+          this.sendNotice(rp, `Need ${dest.warpCost}z for Kafra Warp to ${dest.name.split(' (')[0]}.`);
+          return;
+        }
+        rp.state.zeny -= dest.warpCost;
         this.warpPlayer(rp, dest.id, dest.spawnX, dest.spawnY);
         break;
       }
@@ -903,7 +1096,6 @@ export class GameWorld {
         if (!nextJob || !JOBS[nextJob]) return;
         rp.state.job = nextJob;
         const jobDef = JOBS[nextJob];
-        // Learn job skills automatically & update first hotbar slots cleanly
         const jobSkills = Object.values(SKILLS).filter((s) => s.job === nextJob);
         for (const sk of jobSkills) {
           rp.state.learnedSkills[sk.id] = 1;
@@ -912,7 +1104,6 @@ export class GameWorld {
         rp.state.hotbar[1] = jobSkills[1] ? `skill:${jobSkills[1].id}` : rp.state.hotbar[1];
         if (jobSkills[2]) rp.state.hotbar[2] = `skill:${jobSkills[2].id}`;
 
-        // Grant starter class weapon if player doesn't own or equip it
         const hasWeapon =
           rp.state.equipment.weapon === jobDef.starterWeapon ||
           rp.state.inventory.some((i) => i.itemId === jobDef.starterWeapon);
@@ -938,10 +1129,12 @@ export class GameWorld {
         this.syncSelf(rp);
         break;
       }
-      case 'shop_buy': {
+      case 'shop_buy':
+      case 'scout_buy': {
         const itemId = payload.itemId;
         const qty = Math.max(1, Math.min(20, payload.quantity ?? 1));
-        if (!itemId || !SHOP_STOCK.includes(itemId)) return;
+        const stock = payload.action === 'scout_buy' ? SCOUT_SHOP_STOCK : SHOP_STOCK;
+        if (!itemId || !stock.includes(itemId)) return;
         const item = ITEMS[itemId];
         if (!item) return;
         const totalCost = item.price * qty;
@@ -951,6 +1144,7 @@ export class GameWorld {
         }
         rp.state.zeny -= totalCost;
         this.addItemToInventory(rp.state, itemId, qty);
+        this.refreshCollectAndExploreQuests(rp.state);
         this.sendNotice(rp, `Bought ${qty}x ${item.name} for ${totalCost}z!`);
         this.store.savePlayer(rp.state);
         this.syncSelf(rp);
@@ -961,13 +1155,9 @@ export class GameWorld {
         if (!itemId) return;
         const item = ITEMS[itemId];
         if (!item) return;
-        const entry = rp.state.inventory.find((i) => i.itemId === itemId && i.quantity > 0);
-        if (!entry) return;
-        entry.quantity -= 1;
-        if (entry.quantity <= 0) {
-          rp.state.inventory = rp.state.inventory.filter((i) => i.quantity > 0);
-        }
+        if (!this.consumeItem(rp.state, itemId, 1)) return;
         rp.state.zeny += item.sellPrice;
+        this.refreshCollectAndExploreQuests(rp.state);
         this.sendNotice(rp, `Sold ${item.name} for ${item.sellPrice}z!`);
         this.store.savePlayer(rp.state);
         this.syncSelf(rp);
@@ -976,6 +1166,7 @@ export class GameWorld {
       case 'shop_sell_junk': {
         let earned = 0;
         let count = 0;
+        // Sell etc loot items (keeps ores, cards, potions, and gear safe!)
         rp.state.inventory = rp.state.inventory.filter((entry) => {
           const item = ITEMS[entry.itemId];
           if (item?.category === 'etc') {
@@ -987,7 +1178,8 @@ export class GameWorld {
         });
         if (count > 0) {
           rp.state.zeny += earned;
-          this.sendNotice(rp, `Sold ${count} loot items for ${earned} Zeny!`);
+          this.refreshCollectAndExploreQuests(rp.state);
+          this.sendNotice(rp, `Sold ${count} Etc loot items for ${earned} Zeny!`);
           this.store.savePlayer(rp.state);
           this.syncSelf(rp);
         } else {
@@ -995,17 +1187,151 @@ export class GameWorld {
         }
         break;
       }
+      case 'blacksmith_refine': {
+        const slot = payload.slot;
+        if (!slot || !rp.state.equipment[slot]) {
+          this.sendNotice(rp, 'Equip an item in that slot first!');
+          return;
+        }
+        const curLv = rp.state.equipmentRefines[slot] ?? 0;
+        if (curLv >= 10) {
+          this.sendNotice(rp, 'That gear is already at maximum +10 refine!');
+          return;
+        }
+        const { oreId, zeny } = getRefineCost(slot, curLv);
+        const oreName = ITEMS[oreId]?.name ?? oreId;
+        if (rp.state.zeny < zeny) {
+          this.sendNotice(rp, `Need ${zeny}z to refine!`);
+          return;
+        }
+        if (this.getItemCount(rp.state, oreId) < 1) {
+          this.sendNotice(rp, `Need 1x ${oreName} to refine!`);
+          return;
+        }
+
+        rp.state.zeny -= zeny;
+        this.consumeItem(rp.state, oreId, 1);
+
+        const rate = getRefineSuccessRate(curLv);
+        const success = Math.random() <= rate;
+        const itemName = ITEMS[rp.state.equipment[slot]!]?.name ?? slot;
+        if (success) {
+          rp.state.equipmentRefines[slot] = curLv + 1;
+          this.recomputeStats(rp);
+          this.emitCombatEvent({
+            type: 'levelup',
+            mapId: rp.state.mapId,
+            targetId: rp.state.id,
+            x: rp.state.x,
+            y: rp.state.y,
+            label: `⚒️ +${curLv + 1} SUCCESS!`,
+            isPlayerTarget: true,
+          });
+          this.sendNotice(rp, `⚒️ CLANG! Refined ${itemName} to +${curLv + 1}!`);
+          if (curLv + 1 >= 7) {
+            this.broadcastSystem(`⚒️ ${rp.state.name} forged a glowing +${curLv + 1} ${itemName}!`);
+          }
+        } else {
+          // Safe-fail rule: drops -1 refine level instead of destroying gear!
+          rp.state.equipmentRefines[slot] = Math.max(0, curLv - 1);
+          this.recomputeStats(rp);
+          this.sendNotice(
+            rp,
+            `💨 Refine missed! Your ${itemName} stayed intact and slipped to +${rp.state.equipmentRefines[slot]}.`,
+          );
+        }
+        this.store.savePlayer(rp.state);
+        this.syncSelf(rp);
+        break;
+      }
+      case 'blacksmith_craft': {
+        const recipe = CRAFT_RECIPES.find((r) => r.id === payload.recipeId);
+        if (!recipe) return;
+        if (rp.state.zeny < recipe.zenyCost) {
+          this.sendNotice(rp, `Need ${recipe.zenyCost}z to craft!`);
+          return;
+        }
+        for (const ing of recipe.ingredients) {
+          if (this.getItemCount(rp.state, ing.itemId) < ing.quantity) {
+            this.sendNotice(rp, `Missing ${ITEMS[ing.itemId]?.name ?? ing.itemId}!`);
+            return;
+          }
+        }
+        rp.state.zeny -= recipe.zenyCost;
+        for (const ing of recipe.ingredients) {
+          this.consumeItem(rp.state, ing.itemId, ing.quantity);
+        }
+        this.addItemToInventory(rp.state, recipe.resultItemId, 1);
+        this.refreshCollectAndExploreQuests(rp.state);
+        const resItem = ITEMS[recipe.resultItemId];
+        this.emitCombatEvent({
+          type: 'levelup',
+          mapId: rp.state.mapId,
+          targetId: rp.state.id,
+          x: rp.state.x,
+          y: rp.state.y,
+          label: `⚒️ CRAFTED!`,
+          isPlayerTarget: true,
+        });
+        this.sendNotice(rp, `⚒️ Forged [${resItem?.name ?? recipe.resultItemId}]! Open Bag to equip it!`);
+        this.store.savePlayer(rp.state);
+        this.syncSelf(rp);
+        break;
+      }
+      case 'blacksmith_slot_card': {
+        const slot = payload.slot;
+        const cardId = payload.cardItemId;
+        if (!slot || !cardId) return;
+        const cardItem = ITEMS[cardId];
+        if (!cardItem || cardItem.category !== 'card') return;
+        if (!rp.state.equipment[slot]) {
+          this.sendNotice(rp, `Equip an item in your ${slot} slot first!`);
+          return;
+        }
+        if (!this.consumeItem(rp.state, cardId, 1)) {
+          this.sendNotice(rp, `You don't have ${cardItem.name} in your bag.`);
+          return;
+        }
+        const prevCard = rp.state.equipmentCards[slot];
+        if (prevCard) {
+          this.addItemToInventory(rp.state, prevCard, 1);
+        }
+        rp.state.equipmentCards[slot] = cardId;
+        this.recomputeStats(rp);
+        this.emitCombatEvent({
+          type: 'buff',
+          mapId: rp.state.mapId,
+          targetId: rp.state.id,
+          x: rp.state.x,
+          y: rp.state.y,
+          label: `🃏 CARD SLOTTED!`,
+          isPlayerTarget: true,
+        });
+        this.sendNotice(rp, `🃏 Slotted [${cardItem.name}] into your ${slot}!`);
+        this.store.savePlayer(rp.state);
+        this.syncSelf(rp);
+        break;
+      }
       case 'quest_accept': {
         const qId = payload.questId;
-        if (!qId || !QUESTS[qId]) return;
-        if (rp.state.quests[qId]) return;
+        const qDef = qId ? QUESTS[qId] : undefined;
+        if (!qId || !qDef) return;
+        const existing = rp.state.quests[qId];
+        if (existing && !existing.turnedIn) return;
+        if (existing && existing.turnedIn && !qDef.repeatable) return;
+        if (qDef.prereqQuestId && !rp.state.quests[qDef.prereqQuestId]?.turnedIn) {
+          this.sendNotice(rp, `Complete "${QUESTS[qDef.prereqQuestId]?.title}" first!`);
+          return;
+        }
         rp.state.quests[qId] = {
           questId: qId,
           progress: 0,
           completed: false,
           turnedIn: false,
+          timesCompleted: existing?.timesCompleted ?? 0,
         };
-        this.sendNotice(rp, `Accepted Quest: "${QUESTS[qId].title}"!`);
+        this.refreshCollectAndExploreQuests(rp.state);
+        this.sendNotice(rp, `📜 Accepted Quest: "${qDef.title}"!`);
         this.store.savePlayer(rp.state);
         this.syncSelf(rp);
         break;
@@ -1013,10 +1339,21 @@ export class GameWorld {
       case 'quest_turnin': {
         const qId = payload.questId;
         if (!qId || !QUESTS[qId]) return;
+        this.refreshCollectAndExploreQuests(rp.state);
         const qp = rp.state.quests[qId];
         const qDef = QUESTS[qId];
         if (!qp || !qp.completed || qp.turnedIn) return;
+
+        // Consume collect items on delivery
+        if (qDef.objective.type === 'collect') {
+          if (!this.consumeItem(rp.state, qDef.objective.targetId, qDef.objective.required)) {
+            this.sendNotice(rp, `Need ${qDef.objective.required}x ${qDef.objective.targetName} in bag!`);
+            return;
+          }
+        }
+
         qp.turnedIn = true;
+        qp.timesCompleted = (qp.timesCompleted ?? 0) + 1;
         rp.state.zeny += qDef.rewardZeny;
         this.grantExp(rp, qDef.rewardExp, qDef.rewardJobExp);
         if (qDef.rewardItems) {
@@ -1024,9 +1361,10 @@ export class GameWorld {
             this.addItemToInventory(rp.state, ri.itemId, ri.quantity);
           }
         }
+        this.refreshCollectAndExploreQuests(rp.state);
         this.sendNotice(
           rp,
-          `Quest Completed! +${qDef.rewardExp} Base EXP, +${qDef.rewardJobExp} Job EXP, +${qDef.rewardZeny}z!`,
+          `🎉 Quest Completed! +${qDef.rewardExp} Base EXP, +${qDef.rewardJobExp} Job EXP, +${qDef.rewardZeny}z!`,
         );
         this.store.savePlayer(rp.state);
         this.syncSelf(rp);
@@ -1079,6 +1417,14 @@ export class GameWorld {
     rp.pendingCast = null;
     rp.state.castingSkillId = null;
     rp.lastPortalTime = Date.now();
+
+    // Auto-discover map for Kafra Warps + Explore quests!
+    if (!rp.state.discoveredMaps.includes(targetMapId)) {
+      rp.state.discoveredMaps.push(targetMapId);
+      this.sendNotice(rp, `🗺️ Discovered ${MAPS[targetMapId].name.split(' (')[0]}! Kafra Warp unlocked!`);
+    }
+    this.refreshCollectAndExploreQuests(rp.state);
+
     this.store.savePlayer(rp.state);
     this.cb.emitToSocket(rp.socketId, 'world:map_changed', {
       self: rp.state,
@@ -1086,6 +1432,21 @@ export class GameWorld {
       monsters: this.getMonstersOnMap(targetMapId),
       loots: this.getLootsOnMap(targetMapId),
     });
+    this.cb.emitToSocket(rp.socketId, 'world:boss_status', this.getBossStatuses());
+  }
+
+  private getItemCount(state: PlayerState, itemId: string): number {
+    return state.inventory.find((i) => i.itemId === itemId)?.quantity ?? 0;
+  }
+
+  private consumeItem(state: PlayerState, itemId: string, quantity: number): boolean {
+    const entry = state.inventory.find((i) => i.itemId === itemId);
+    if (!entry || entry.quantity < quantity) return false;
+    entry.quantity -= quantity;
+    if (entry.quantity <= 0) {
+      state.inventory = state.inventory.filter((i) => i.quantity > 0);
+    }
+    return true;
   }
 
   private addItemToInventory(state: PlayerState, itemId: string, quantity: number): void {
@@ -1104,6 +1465,9 @@ export class GameWorld {
       rp.state.stats,
       rp.state.equipment,
       rp.state.buffs,
+      Date.now(),
+      rp.state.equipmentRefines,
+      rp.state.equipmentCards,
     );
     rp.state.hp = Math.min(rp.state.hp, rp.state.derived.maxHp);
     rp.state.sp = Math.min(rp.state.sp, rp.state.derived.maxSp);
@@ -1131,10 +1495,27 @@ export class GameWorld {
     const now = Date.now();
     const dt = Math.min(0.1, (now - this.lastTickTime) / 1000);
     this.lastTickTime = now;
+    this.tickCount++;
 
     // 1. Update players
     for (const rp of this.players.values()) {
       const s = rp.state;
+
+      // Update live co-op aura percentage every ~1s
+      if (this.tickCount % 20 === 0) {
+        let allies = 0;
+        for (const other of this.players.values()) {
+          if (other.socketId === rp.socketId) continue;
+          if (other.state.mapId === s.mapId && other.state.hp > 0 && dist(s.x, s.y, other.state.x, other.state.y) <= 480) {
+            allies++;
+          }
+        }
+        const nextPct = Math.min(60, allies * 20);
+        if (s.coopBonusPct !== nextPct) {
+          s.coopBonusPct = nextPct;
+          this.syncSelf(rp);
+        }
+      }
 
       // Expire buffs
       let buffsChanged = false;
@@ -1153,15 +1534,14 @@ export class GameWorld {
 
       if (s.hp <= 0) continue;
 
-      // Pending cast completion
       if (rp.pendingCast) {
         if (now >= rp.pendingCast.endTime) {
           this.executeSkill(rp, rp.pendingCast.skillId, rp.pendingCast.targetUid);
         }
-        continue; // cannot move while casting!
+        continue;
       }
 
-      // Natural HP/SP regen (classic RO: sitting = 3x regen!)
+      // Natural HP/SP regen
       const regenInterval = s.sitting ? 1400 : 3200;
       if (now - rp.lastRegenTime >= regenInterval) {
         rp.lastRegenTime = now;
@@ -1179,7 +1559,7 @@ export class GameWorld {
         if (changed) this.syncSelf(rp);
       }
 
-      // Auto-attack target pursuit
+      // Auto-attack pursuit
       if (rp.targetMonsterUid) {
         const target = this.monsters.get(rp.targetMonsterUid);
         if (!target || target.mapId !== s.mapId || target.state === 'dead') {
@@ -1197,6 +1577,12 @@ export class GameWorld {
             if (now - rp.lastAttackTime >= s.derived.attackCooldownMs) {
               rp.lastAttackTime = now;
               const isCaster = s.job === 'mage' || s.job === 'acolyte';
+              const autoEl: ElementType =
+                s.job === 'acolyte' || s.job === 'crusader'
+                  ? 'holy'
+                  : s.job === 'mage'
+                    ? 'fire'
+                    : 'neutral';
               const vfx =
                 s.job === 'archer'
                   ? 'arrow'
@@ -1205,7 +1591,7 @@ export class GameWorld {
                     : s.job === 'acolyte'
                       ? 'holy'
                       : 'slash';
-              this.applyPlayerDamageToMonster(rp, target, 1.0, isCaster, vfx);
+              this.applyPlayerDamageToMonster(rp, target, 1.0, isCaster, autoEl, vfx);
             }
           } else {
             s.targetX = target.x;
@@ -1241,7 +1627,6 @@ export class GameWorld {
         s.dir = facing.dir;
         s.flipX = facing.flipX;
 
-        // Check warp portals!
         if (now - rp.lastPortalTime > 1500) {
           const map = MAPS[s.mapId];
           for (const portal of map.portals) {
@@ -1254,7 +1639,8 @@ export class GameWorld {
       }
     }
 
-    // 2. Update monsters
+    // 2. Update monsters & telegraphed MVP AoEs
+    let bossStateChanged = false;
     for (const m of this.monsters.values()) {
       const def = MONSTERS[m.defId];
       if (m.state === 'dead') {
@@ -1264,12 +1650,27 @@ export class GameWorld {
           m.x = m.minX + Math.random() * (m.maxX - m.minX);
           m.y = m.minY + Math.random() * (m.maxY - m.minY);
           m.targetPlayerId = null;
+          m.summonedAdds = false;
+          m.pendingTelegraph = null;
           m.nextWanderTime = now + 1000 + Math.random() * 2000;
+          if (def.isMvp || def.isMiniBoss) {
+            bossStateChanged = true;
+            this.broadcastSystem(`👑 ${def.name} has awakened in ${MAPS[m.mapId].name.split(' (')[0]}!`);
+          }
         }
         continue;
       }
 
-      // Check target validity
+      // Resolve pending boss telegraphed AoE slam!
+      if (m.pendingTelegraph) {
+        if (now >= m.pendingTelegraph.resolveAt) {
+          const tg = m.pendingTelegraph;
+          m.pendingTelegraph = null;
+          this.resolveBossTelegraph(m, tg);
+        }
+        continue; // Boss pauses briefly while winding up slam
+      }
+
       let targetRp: RuntimePlayer | undefined;
       if (m.targetPlayerId) {
         for (const rp of this.players.values()) {
@@ -1278,14 +1679,13 @@ export class GameWorld {
             break;
           }
         }
-        if (!targetRp || dist(m.x, m.y, targetRp.state.x, targetRp.state.y) > 460) {
+        if (!targetRp || dist(m.x, m.y, targetRp.state.x, targetRp.state.y) > 500) {
           m.targetPlayerId = null;
           targetRp = undefined;
           m.state = 'idle';
         }
       }
 
-      // Aggro scan for aggressive monsters
       if (!targetRp && def.aggroRange > 0) {
         let bestDist = def.aggroRange;
         for (const rp of this.players.values()) {
@@ -1304,12 +1704,42 @@ export class GameWorld {
 
       if (targetRp) {
         const d = dist(m.x, m.y, targetRp.state.x, targetRp.state.y);
+
+        // Trigger telegraphed Boss AoE when off cooldown!
+        if (def.telegraphAoe && d <= def.telegraphAoe.radius + 95 && now - m.lastTelegraphTime >= def.telegraphAoe.cooldownMs) {
+          m.lastTelegraphTime = now;
+          const tgUid = `tg_${crypto.randomUUID().slice(0, 8)}`;
+          const tx = targetRp.state.x;
+          const ty = targetRp.state.y;
+          m.pendingTelegraph = {
+            uid: tgUid,
+            x: tx,
+            y: ty,
+            radius: def.telegraphAoe.radius,
+            damageMult: def.telegraphAoe.damageMult,
+            label: def.telegraphAoe.label,
+            color: def.telegraphAoe.color,
+            resolveAt: now + def.telegraphAoe.windupMs,
+          };
+          this.cb.emitToMap(m.mapId, 'boss:telegraph', {
+            uid: tgUid,
+            mapId: m.mapId,
+            x: tx,
+            y: ty,
+            radius: def.telegraphAoe.radius,
+            windupMs: def.telegraphAoe.windupMs,
+            label: def.telegraphAoe.label,
+            color: def.telegraphAoe.color,
+          } satisfies BossTelegraphEvent);
+          continue;
+        }
+
         if (d <= def.attackRange) {
           m.state = 'attack';
           m.flipX = targetRp.state.x < m.x;
           if (now - m.lastAttackTime >= def.attackCooldownMs) {
             m.lastAttackTime = now;
-            this.applyMonsterAttackToPlayer(m, targetRp);
+            this.applyMonsterAttackToPlayer(m, targetRp, 1.0);
           }
         } else {
           m.state = 'chase';
@@ -1324,7 +1754,6 @@ export class GameWorld {
           m.flipX = dx < 0;
         }
       } else {
-        // Gentle idle / wander
         if (now >= m.nextWanderTime) {
           m.wanderTargetX = clamp(m.x + (Math.random() * 220 - 110), m.minX, m.maxX);
           m.wanderTargetY = clamp(m.y + (Math.random() * 180 - 90), m.minY, m.maxY);
@@ -1346,16 +1775,19 @@ export class GameWorld {
       }
     }
 
-    // 3. Expire old ground loots after 60s
+    if (bossStateChanged || this.tickCount % 60 === 0) {
+      this.cb.emitAll('world:boss_status', this.getBossStatuses());
+    }
+
+    // 3. Expire old ground loots after 75s
     for (const [uid, loot] of this.loots.entries()) {
-      if (now - loot.createdAt > 60000) {
+      if (now - loot.createdAt > 75000) {
         this.loots.delete(uid);
         this.cb.emitToMap(loot.mapId, 'loot:remove', { uid });
       }
     }
 
-    // 4. Broadcast world snapshots per active map (every tick = 20Hz)
-    this.snapshotCounter++;
+    // 4. Broadcast snapshots per active map
     const activeMaps = new Set<MapId>();
     for (const rp of this.players.values()) {
       activeMaps.add(rp.state.mapId);
@@ -1368,26 +1800,50 @@ export class GameWorld {
     }
   }
 
-  private applyMonsterAttackToPlayer(monster: RuntimeMonster, rp: RuntimePlayer): void {
+  private resolveBossTelegraph(boss: RuntimeMonster, tg: PendingTelegraph): void {
+    this.emitCombatEvent({
+      type: 'boss_aoe',
+      mapId: boss.mapId,
+      sourceId: boss.uid,
+      x: tg.x,
+      y: tg.y,
+      radius: tg.radius,
+      label: tg.label,
+    });
+    for (const rp of this.players.values()) {
+      if (rp.state.mapId !== boss.mapId || rp.state.hp <= 0) continue;
+      if (dist(rp.state.x, rp.state.y, tg.x, tg.y) <= tg.radius) {
+        this.applyMonsterAttackToPlayer(boss, rp, tg.damageMult, true);
+      }
+    }
+  }
+
+  private applyMonsterAttackToPlayer(
+    monster: RuntimeMonster,
+    rp: RuntimePlayer,
+    mult = 1.0,
+    unavoidable = false,
+  ): void {
     const def = MONSTERS[monster.defId];
     const d = rp.state.derived;
 
-    // Flee check!
-    const fleeChance = clamp(d.flee - (45 + def.level * 4), 5, 65);
-    if (Math.random() * 100 < fleeChance) {
-      this.emitCombatEvent({
-        type: 'miss',
-        mapId: rp.state.mapId,
-        sourceId: monster.uid,
-        targetId: rp.state.id,
-        x: rp.state.x,
-        y: rp.state.y,
-        isPlayerTarget: true,
-      });
-      return;
+    if (!unavoidable) {
+      const fleeChance = clamp(d.flee - (45 + def.level * 4), 5, 65);
+      if (Math.random() * 100 < fleeChance) {
+        this.emitCombatEvent({
+          type: 'miss',
+          mapId: rp.state.mapId,
+          sourceId: monster.uid,
+          targetId: rp.state.id,
+          x: rp.state.x,
+          y: rp.state.y,
+          isPlayerTarget: true,
+        });
+        return;
+      }
     }
 
-    const dmg = Math.max(1, Math.floor(def.atk * (0.85 + Math.random() * 0.3) - d.def * 0.65));
+    const dmg = Math.max(1, Math.floor(def.atk * mult * (0.85 + Math.random() * 0.28) - d.def * 0.65));
     rp.state.hp = Math.max(0, rp.state.hp - dmg);
     rp.state.sitting = false;
 
@@ -1399,6 +1855,7 @@ export class GameWorld {
       x: rp.state.x,
       y: rp.state.y,
       amount: dmg,
+      vfx: def.rangedVfx,
       isPlayerTarget: true,
     });
 

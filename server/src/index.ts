@@ -2,7 +2,7 @@ import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
 import { Server } from 'socket.io';
-import type { JobId, MapId, StatKey } from '@tamago/shared';
+import type { EquipSlot, JobId, MapId, StatKey } from '@tamago/shared';
 import { CharacterStore } from './store';
 import { GameWorld } from './gameWorld';
 
@@ -13,7 +13,7 @@ app.use(cors());
 app.use(express.json());
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, game: 'Tamago Kingdom Online' });
+  res.json({ ok: true, game: 'Tamago Kingdom Online', maps: 6, bosses: world.getBossStatuses() });
 });
 
 const server = http.createServer(app);
@@ -85,7 +85,7 @@ io.on('connection', (socket) => {
     world.handleUseItem(socket.id, payload.itemId);
   });
 
-  socket.on('player:unequip', (payload: { slot: 'weapon' | 'armor' | 'headgear' | 'accessory' }) => {
+  socket.on('player:unequip', (payload: { slot: EquipSlot }) => {
     world.handleUnequip(socket.id, payload.slot);
   });
 
@@ -115,7 +115,10 @@ io.on('connection', (socket) => {
     world.handleChat(socket.id, payload.text, payload.channel ?? 'world');
   });
 
-  // Keep room membership synced when players walk through warp portals
+  socket.on('boss:request_status', () => {
+    socket.emit('world:boss_status', world.getBossStatuses());
+  });
+
   const roomWatcher = setInterval(() => {
     const rp = world.getPlayer(socket.id);
     if (rp && rp.state.mapId !== currentMap) {
@@ -135,5 +138,5 @@ process.on('SIGINT', () => {
 });
 
 server.listen(PORT, () => {
-  console.log(`[Tamago Server] Running on http://localhost:${PORT}`);
+  console.log(`[Tamago Server] Running on http://localhost:${PORT} (6 Maps, 18 Mobs, 16 Quests)`);
 });

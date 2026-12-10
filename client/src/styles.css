@@ -979,3 +979,159 @@ h1, h2, h3, .font-display {
   pointer-events: auto;
   z-index: 50;
 }
+
+/* ==================== EXPANSION ECOSYSTEM STYLES ==================== */
+.tab-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  border-bottom: 2px solid #e5d1a8;
+  padding-bottom: 8px;
+}
+
+.tab-btn {
+  border: 2px solid #b5925d;
+  background: #fff9ec;
+  color: #4a351e;
+  border-radius: 10px;
+  padding: 6px 14px;
+  font-family: 'Fredoka', sans-serif;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tab-btn.active {
+  background: #4b7bec;
+  color: #fff;
+  border-color: #244594;
+}
+
+.elem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.refine-badge {
+  display: inline-block;
+  background: linear-gradient(135deg, #38bdf8, #818cf8);
+  color: #fff;
+  font-family: 'Fredoka', sans-serif;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  margin-right: 4px;
+}
+
+.refine-badge.high {
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+}
+
+.card-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #6d28d9;
+  background: #f3e8ff;
+  border: 1px solid #c084fc;
+  padding: 1px 6px;
+  border-radius: 6px;
+  margin-top: 3px;
+}
+
+.world-map-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.map-node-card {
+  background: #fff;
+  border: 2px solid #d9c39b;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.map-node-card.current {
+  border-color: #4b7bec;
+  background: #eef5ff;
+}
+
+.map-node-card.locked {
+  opacity: 0.72;
+  background: #f5f2eb;
+}
+
+.boss-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #fff;
+  border: 2px solid #e5cfa3;
+  border-radius: 11px;
+  padding: 8px 11px;
+  margin-bottom: 7px;
+}
+
+.status-alive {
+  background: #d8f5a2;
+  color: #1f6b18;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.status-dead {
+  background: #ffe3e3;
+  color: #a61e4d;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.coop-pill {
+  display: inline-block;
+  margin-top: 3px;
+  background: #d8f5a2;
+  color: #216117;
+  border: 1.5px solid #69db7c;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.quest-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 6px;
+  margin-right: 5px;
+}
+
+.quest-tag.main {
+  background: #ffd166;
+  color: #5c3400;
+}
+
+.quest-tag.bounty {
+  background: #d0ebff;
+  color: #1864ab;
+}
+
+.quest-tag.side {
+  background: #d3f9d8;
+  color: #2b8a3e;
+}
+

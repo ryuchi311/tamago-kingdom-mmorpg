@@ -8,6 +8,9 @@ export default defineConfig({
       '@shared': path.resolve(__dirname, '../shared/src'),
     },
   },
+  optimizeDeps: {
+    exclude: ['@tamago/shared'],
+  },
   server: {
     host: true,
     port: 5173,

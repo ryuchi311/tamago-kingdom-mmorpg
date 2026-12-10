@@ -51,6 +51,12 @@ const net = new GameNetwork({
   onCombatEvent: (ev) => {
     if (sceneReady) scene.handleCombatEvent(ev);
   },
+  onBossTelegraph: (tg) => {
+    if (sceneReady) scene.showBossTelegraph(tg);
+  },
+  onBossStatus: (statuses) => {
+    hud.updateBossStatuses(statuses);
+  },
   onChatMessage: (msg) => {
     hud.pushChat(msg);
     if (sceneReady && msg.channel !== 'system') {

@@ -1,16 +1,25 @@
 import {
+  CRAFT_RECIPES,
+  ELEMENT_META,
   getNpcsOnMap,
+  getRefineCost,
+  getRefineSuccessRate,
   getSkillsForJob,
   getStatUpgradeCost,
   ITEMS,
   JOB_ORDER,
   JOBS,
+  MAP_ORDER,
   MAPS,
+  MONSTERS,
   QUESTS,
+  SCOUT_SHOP_STOCK,
   SHOP_STOCK,
   SKILLS,
+  type BossStatusEntry,
   type ChatMessage,
   type Direction,
+  type EquipSlot,
   type JobId,
   type MapId,
   type MonsterInstance,
@@ -22,7 +31,8 @@ import type { GameNetwork } from '../network';
 import type { WorldScene } from '../game/WorldScene';
 import { sound } from '../sound';
 
-type OpenWindow = 'none' | 'status' | 'inventory' | 'skills' | 'quests' | 'npc';
+type OpenWindow = 'none' | 'status' | 'inventory' | 'skills' | 'quests' | 'worldmap' | 'npc';
+type BlacksmithTab = 'refine' | 'craft' | 'cards';
 
 const STAT_META: { key: StatKey; label: string; hint: string }[] = [
   { key: 'str', label: 'STR', hint: 'Melee ATK & Carry' },
@@ -37,17 +47,18 @@ export class HudController {
   private root: HTMLElement;
   private self: PlayerState | null = null;
   private targetMonster: MonsterInstance | null = null;
+  private bossStatuses: BossStatusEntry[] = [];
   private messages: ChatMessage[] = [];
   private openWin: OpenWindow = 'none';
   private activeNpc: NpcDef | null = null;
+  private blacksmithTab: BlacksmithTab = 'refine';
+  private questNpcTab: 'main' | 'bounty' = 'main';
 
-  // Login screen state
   private loggedIn = false;
   private selectedStarterJob: JobId = 'novice';
   private previewDir: Direction = 'front';
   private enteredName = '';
 
-  // Persistent DOM containers so chat/minimap don't flicker
   private loginEl: HTMLElement;
   private hudWrap: HTMLElement;
   private basicEl: HTMLElement;
@@ -78,7 +89,7 @@ export class HudController {
 
     this.targetEl = document.createElement('div');
 
-    // Top-right column: Minimap + Quest Tracker
+    // Top-right column: Minimap + World Map Button + Quest Tracker
     const topRight = document.createElement('div');
     topRight.className = 'top-right-col';
 
@@ -95,8 +106,19 @@ export class HudController {
     this.minimapCanvas = document.createElement('canvas');
     this.minimapCanvas.className = 'minimap-canvas';
     this.minimapCanvas.width = 202;
-    this.minimapCanvas.height = 138;
-    mapBox.append(mapHead, this.minimapCanvas);
+    this.minimapCanvas.height = 134;
+
+    const mapBtn = document.createElement('button');
+    mapBtn.className = 'hud-pill-btn';
+    mapBtn.style.width = '100%';
+    mapBtn.style.marginTop = '6px';
+    mapBtn.textContent = '🗺️ World Map & MVP Tracker [M]';
+    mapBtn.addEventListener('click', () => {
+      this.net.requestBossStatus();
+      this.toggleWindow('worldmap');
+    });
+
+    mapBox.append(mapHead, this.minimapCanvas, mapBtn);
 
     this.questTrackerEl = document.createElement('div');
     this.questTrackerEl.className = 'quest-tracker';
@@ -136,7 +158,7 @@ export class HudController {
     this.hotbarEl.className = 'hotbar';
     const hint = document.createElement('div');
     hint.className = 'controls-hint';
-    hint.textContent = 'Click or WASD: Move  •  Click Monster: Attack  •  Keys 1-9: Skills/Items  •  Space: Pick Loot  •  X: Sit';
+    hint.textContent = 'Click/WASD: Move • Click Mob: Fight • 1-9: Skills/Items • Space: Loot • M: World Map • X: Sit';
     hotbarWrap.append(this.hotbarEl, hint);
 
     this.windowHostEl = document.createElement('div');
@@ -174,14 +196,13 @@ export class HudController {
       }
 
       const lower = e.key.toLowerCase();
-      if (lower === 'c') {
-        this.toggleWindow('status');
-      } else if (lower === 'i' || lower === 'e') {
-        this.toggleWindow('inventory');
-      } else if (lower === 'k') {
-        this.toggleWindow('skills');
-      } else if (lower === 'q') {
-        this.toggleWindow('quests');
+      if (lower === 'c') this.toggleWindow('status');
+      else if (lower === 'i' || lower === 'e') this.toggleWindow('inventory');
+      else if (lower === 'k') this.toggleWindow('skills');
+      else if (lower === 'q') this.toggleWindow('quests');
+      else if (lower === 'm') {
+        this.net.requestBossStatus();
+        this.toggleWindow('worldmap');
       } else if (lower === 'x' || e.key === 'Insert') {
         sound.click();
         this.net.toggleSit();
@@ -189,8 +210,7 @@ export class HudController {
         e.preventDefault();
         this.scene.pickupNearestLoot();
       } else if (e.key >= '1' && e.key <= '9') {
-        const idx = Number(e.key) - 1;
-        this.activateHotbarSlot(idx);
+        this.activateHotbarSlot(Number(e.key) - 1);
       }
     });
   }
@@ -200,12 +220,10 @@ export class HudController {
     const entry = this.self.hotbar[index];
     if (!entry) return;
     if (entry.startsWith('skill:')) {
-      const skillId = entry.slice(6);
-      this.net.castSkill(skillId, this.scene.getSelectedTargetUid());
+      this.net.castSkill(entry.slice(6), this.scene.getSelectedTargetUid());
     } else if (entry.startsWith('item:')) {
-      const itemId = entry.slice(5);
       sound.click();
-      this.net.useItem(itemId);
+      this.net.useItem(entry.slice(5));
     }
   }
 
@@ -217,9 +235,9 @@ export class HudController {
       <div class="login-overlay">
         <div class="login-card">
           <div class="login-banner">
-            <div class="login-badge">✨ RAGNAROK-INSPIRED CUTE 2D MMORPG ✨</div>
+            <div class="login-badge">✨ 6 MAPS · 18 ESCALATING MOBS · +10 FORGE · MONSTER CARDS ✨</div>
             <h1 class="login-title">Tamago Kingdom Online</h1>
-            <p class="login-subtitle">Choose your cute Tamago chick class, battle Porings & King Eggy [MVP], and adventure with friends!</p>
+            <p class="login-subtitle">Explore from Sunny Meadow to Glast Eggheim Citadel, craft epic gear, hunt rare Monster Cards & defeat MVPs!</p>
           </div>
 
           <div class="login-grid">
@@ -250,7 +268,7 @@ export class HudController {
             <div style="display:flex;flex-direction:column;justify-content:space-between;">
               <div>
                 <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;color:#4a331d;">
-                  Select Starter Class (you can also Job Change anytime at Elder Cluck!):
+                  Select Starter Class (switch freely anytime at Elder Cluck!):
                 </div>
                 <div class="job-picker-grid">
                   ${JOB_ORDER.map(
@@ -270,7 +288,7 @@ export class HudController {
                   <button type="submit" class="ro-btn-primary">Enter Kingdom ▶</button>
                 </form>
                 <div class="login-tip">
-                  💾 Tip: Progress saves automatically by name! Open a 2nd browser tab with another name to test live multiplayer!
+                  💾 Progress saves automatically by name! Team up with friends nearby for +20% to +60% Co-op Party EXP!
                 </div>
               </div>
             </div>
@@ -328,26 +346,49 @@ export class HudController {
     }
   }
 
+  public updateBossStatuses(statuses: BossStatusEntry[]): void {
+    this.bossStatuses = statuses;
+    if (this.openWin === 'worldmap') {
+      this.renderWindow();
+    }
+  }
+
   public setTargetMonster(m: MonsterInstance | null): void {
     this.targetMonster = m;
     if (!m) {
       this.targetEl.innerHTML = '';
       return;
     }
+    const def = MONSTERS[m.defId];
+    const el = ELEMENT_META[m.element];
     const pct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
+    const tags: string[] = [];
+    if (def.aggroRange > 0) tags.push('Aggro');
+    if (def.assistRange) tags.push('Assist');
+    if (def.rangedVfx) tags.push('Ranged');
+    if (def.telegraphAoe) tags.push('AoE Boss');
+
     this.targetEl.innerHTML = `
       <div class="target-bar ${m.isMvp ? 'mvp' : ''}">
         <img src="/assets/monsters/mob_${m.defId}.png" alt="${m.name}" />
         <div style="flex:1;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <strong style="font-family:'Fredoka',sans-serif;font-size:15px;color:${m.isMvp ? '#ffe066' : '#fff'}">${
-              m.isMvp ? '👑 ' : ''
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;">
+            <strong style="font-family:'Fredoka',sans-serif;font-size:15px;color:${m.isMvp ? '#ffe066' : m.isMiniBoss ? '#7dd3fc' : '#fff'}">${
+              m.isMvp ? '👑 ' : m.isMiniBoss ? '⭐ ' : ''
             }${m.name}</strong>
             <span style="font-size:11.5px;color:#ffd6e0;font-weight:800;">Lv.${m.level}</span>
           </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:5px;">
+            <span class="elem-pill" style="color:${el.color};">${el.icon} ${el.label}</span>
+            ${tags.map((t) => `<span class="elem-pill">${t}</span>`).join('')}
+          </div>
           <div class="bar-track" style="height:14px;">
             <div class="bar-fill hp low" style="width:${pct}%;background:${
-              m.isMvp ? 'linear-gradient(90deg,#f59f00,#ffe066)' : 'linear-gradient(90deg,#e63946,#ff758f)'
+              m.isMvp
+                ? 'linear-gradient(90deg,#f59f00,#ffe066)'
+                : m.isMiniBoss
+                  ? 'linear-gradient(90deg,#0284c7,#38bdf8)'
+                  : 'linear-gradient(90deg,#e63946,#ff758f)'
             }"></div>
             <div class="bar-val">${m.hp} / ${m.maxHp}</div>
           </div>
@@ -408,6 +449,7 @@ export class HudController {
           <div style="font-size:11px;font-weight:800;color:#5a4632;margin-top:2px;">
             Base Lv.${s.baseLv} &nbsp;·&nbsp; Job Lv.${s.jobLv}
           </div>
+          ${s.coopBonusPct ? `<div class="coop-pill">🤝 Co-op Party +${s.coopBonusPct}% EXP</div>` : ''}
         </div>
       </div>
 
@@ -427,16 +469,12 @@ export class HudController {
       </div>
       <div class="bar-row" style="margin-bottom:3px;">
         <div class="bar-label" style="font-size:10px;">Base</div>
-        <div class="bar-track thin">
-          <div class="bar-fill bexp" style="width:${bexpPct}%"></div>
-        </div>
+        <div class="bar-track thin"><div class="bar-fill bexp" style="width:${bexpPct}%"></div></div>
         <div style="font-size:10px;font-weight:800;width:34px;text-align:right;">${Math.floor(bexpPct)}%</div>
       </div>
       <div class="bar-row" style="margin-bottom:0;">
         <div class="bar-label" style="font-size:10px;">Job</div>
-        <div class="bar-track thin">
-          <div class="bar-fill jexp" style="width:${jexpPct}%"></div>
-        </div>
+        <div class="bar-track thin"><div class="bar-fill jexp" style="width:${jexpPct}%"></div></div>
         <div style="font-size:10px;font-weight:800;width:34px;text-align:right;">${Math.floor(jexpPct)}%</div>
       </div>
 
@@ -478,7 +516,7 @@ export class HudController {
           if (sk) {
             icon = sk.icon;
             meta = `${sk.spCost}sp`;
-            title = `${sk.name} (SP ${sk.spCost}) — ${sk.description}`;
+            title = `${sk.name} [${ELEMENT_META[sk.element].label}] (SP ${sk.spCost}) — ${sk.description}`;
           }
         } else if (entry?.startsWith('item:')) {
           const itemId = entry.slice(5);
@@ -511,24 +549,26 @@ export class HudController {
     const active = Object.values(s.quests).filter((q) => !q.turnedIn);
     if (active.length === 0) {
       this.questTrackerEl.innerHTML = `
-        <h4>📜 Quest Guide</h4>
-        <div class="qt-item">Talk to <strong>Captain Yolk</strong> in Tamago Prontera for bounty quests, or walk East to <strong>Sunny Meadow</strong>!</div>
+        <h4>📜 Story & Bounty Guide</h4>
+        <div class="qt-item">Talk to <strong>Captain Yolk</strong> for the Main Story & Eden Bounties, or <strong>Vulcan Chick</strong> to refine gear up to +10!</div>
       `;
       return;
     }
     this.questTrackerEl.innerHTML = `
-      <h4>📜 Active Quests</h4>
+      <h4>📜 Active Quests (${active.length})</h4>
       ${active
+        .slice(0, 4)
         .map((qp) => {
           const def = QUESTS[qp.questId];
           if (!def) return '';
+          const turnNpc = def.turnInNpcId === 'npc_scout_cavern' ? 'Scout Pebble' : def.turnInNpcId === 'npc_scout_desert' ? 'Nomad Sunny' : def.turnInNpcId === 'npc_scout_citadel' ? 'Paladin Vesper' : 'Captain Yolk';
           return `
             <div class="qt-item">
-              <div><strong>${def.title}</strong></div>
+              <div><span class="quest-tag ${def.category}">${def.category.toUpperCase()}</span><strong>${def.title}</strong></div>
               <div class="${qp.completed ? 'qt-done' : ''}">
                 ${
                   qp.completed
-                    ? '✅ Ready! Turn in to Captain Yolk'
+                    ? `✅ Ready! Return to ${turnNpc}`
                     : `${def.objective.targetName}: ${qp.progress} / ${def.objective.required}`
                 }
               </div>
@@ -607,7 +647,7 @@ export class HudController {
                 <div class="stat-row"><span>Accuracy HIT</span><span>${d.hit}</span></div>
                 <div class="stat-row"><span>Evasion FLEE</span><span>${d.flee}</span></div>
                 <div class="stat-row"><span>Critical CRIT</span><span>${d.crit}%</span></div>
-                <div class="stat-row"><span>Attack Speed</span><span>${(1000 / d.attackCooldownMs).toFixed(2)}/s</span></div>
+                <div class="stat-row"><span>Boss DMG Bonus</span><span>+${d.bossDmgPct ?? 0}%</span></div>
               </div>
             </div>
           </div>
@@ -620,7 +660,7 @@ export class HudController {
         });
       });
     } else if (this.openWin === 'inventory') {
-      const slots: { key: keyof PlayerState['equipment']; label: string }[] = [
+      const slots: { key: EquipSlot; label: string }[] = [
         { key: 'weapon', label: 'Weapon' },
         { key: 'armor', label: 'Armor' },
         { key: 'headgear', label: 'Headgear' },
@@ -629,22 +669,29 @@ export class HudController {
       this.windowHostEl.innerHTML = `
         <div class="ro-window wide">
           <div class="ro-win-head">
-            <h3 class="ro-win-title">🎒 Equipment & Inventory (🪙 ${s.zeny.toLocaleString()}z)</h3>
+            <h3 class="ro-win-title">🎒 Equipment, Cards & Backpack (🪙 ${s.zeny.toLocaleString()}z)</h3>
             <button class="ro-close" data-close>✕</button>
           </div>
           <div class="ro-win-body">
-            <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">Equipped Gear</div>
+            <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">Equipped Gear (Refine & Slot Cards at Vulcan Chick!)</div>
             <div class="equip-grid">
               ${slots
                 .map((sl) => {
                   const itemId = s.equipment[sl.key];
                   const item = itemId ? ITEMS[itemId] : null;
+                  const refLv = s.equipmentRefines?.[sl.key] ?? 0;
+                  const cardId = s.equipmentCards?.[sl.key];
+                  const card = cardId ? ITEMS[cardId] : null;
                   return `
                     <div class="equip-card">
-                      <span style="font-size:24px;">${item ? item.icon : '▫️'}</span>
+                      <span style="font-size:26px;">${item ? item.icon : '▫️'}</span>
                       <div style="flex:1;min-width:0;">
                         <div style="font-size:10.5px;color:#786552;font-weight:800;">${sl.label}</div>
-                        <div style="font-weight:800;font-size:13px;">${item ? item.name : 'Empty'}</div>
+                        <div style="font-weight:800;font-size:13px;">
+                          ${refLv > 0 ? `<span class="refine-badge ${refLv >= 7 ? 'high' : ''}">+${refLv}</span>` : ''}
+                          ${item ? item.name : 'Empty'}
+                        </div>
+                        ${card ? `<div class="card-tag">🃏 ${card.name} (${card.cardEffect?.summary})</div>` : ''}
                       </div>
                       ${item ? `<button class="mini-btn" data-unequip="${sl.key}">Remove</button>` : ''}
                     </div>
@@ -657,7 +704,7 @@ export class HudController {
             <div class="inv-grid">
               ${
                 s.inventory.length === 0
-                  ? '<div style="grid-column:1/-1;color:#7a6754;padding:12px;">Your backpack is empty! Hunt Porings or visit Pippin\'s Shop!</div>'
+                  ? '<div style="grid-column:1/-1;color:#7a6754;padding:12px;">Your backpack is empty!</div>'
                   : s.inventory
                       .map((entry) => {
                         const item = ITEMS[entry.itemId];
@@ -669,7 +716,7 @@ export class HudController {
                               ? 'Use'
                               : null;
                         return `
-                          <div class="inv-card">
+                          <div class="inv-card" style="${item.category === 'card' ? 'border-color:#c084fc;background:#faf5ff;' : ''}">
                             <span style="font-size:24px;">${item.icon}</span>
                             <div style="flex:1;min-width:0;">
                               <div style="font-weight:800;font-size:13px;">${item.name} <span style="color:#3867d6;">x${entry.quantity}</span></div>
@@ -694,7 +741,7 @@ export class HudController {
       this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-unequip]').forEach((b) => {
         b.addEventListener('click', () => {
           sound.click();
-          this.net.unequip(b.dataset.unequip as keyof PlayerState['equipment']);
+          this.net.unequip(b.dataset.unequip as EquipSlot);
         });
       });
     } else if (this.openWin === 'skills') {
@@ -702,25 +749,31 @@ export class HudController {
       this.windowHostEl.innerHTML = `
         <div class="ro-window">
           <div class="ro-win-head">
-            <h3 class="ro-win-title">✨ Skills — ${JOBS[s.job].name}</h3>
+            <h3 class="ro-win-title">✨ Skills & Elements — ${JOBS[s.job].name}</h3>
             <button class="ro-close" data-close>✕</button>
           </div>
           <div class="ro-win-body">
+            <div style="font-size:11.5px;background:#eef6ff;border:1.5px solid #a5d8ff;border-radius:10px;padding:7px 10px;margin-bottom:10px;font-weight:700;color:#1b4372;">
+              💡 Elemental Advantage: 🔥 Fire → 🌿 Earth (1.5x) · 💧 Water → 🔥 Fire (1.5x) · ⚡ Wind → 💧 Water (1.5x) · ✨ Holy → 🌑 Shadow (1.6x)
+            </div>
             ${skills
-              .map(
-                (sk) => `
-              <div class="inv-card" style="margin-bottom:9px;">
-                <span style="font-size:28px;">${sk.icon}</span>
-                <div style="flex:1;">
-                  <div style="font-weight:800;font-size:14px;">${sk.name} <span style="color:#3867d6;font-size:12px;">(${sk.spCost} SP${
-                    sk.zenyCost ? ` · ${sk.zenyCost}z` : ''
-                  })</span></div>
-                  <div style="font-size:12px;color:#665748;">${sk.description}</div>
-                </div>
-                <button class="mini-btn gold" data-cast="${sk.id}">Cast</button>
-              </div>
-            `,
-              )
+              .map((sk) => {
+                const el = ELEMENT_META[sk.element];
+                return `
+                  <div class="inv-card" style="margin-bottom:9px;">
+                    <span style="font-size:28px;">${sk.icon}</span>
+                    <div style="flex:1;">
+                      <div style="font-weight:800;font-size:14px;">
+                        ${sk.name}
+                        <span style="font-size:11px;color:#4f3d2b;background:#f4e8cd;padding:1px 6px;border-radius:6px;margin-left:4px;">${el.icon} ${el.label}</span>
+                        <span style="color:#3867d6;font-size:12px;"> (${sk.spCost} SP${sk.zenyCost ? ` · ${sk.zenyCost}z` : ''})</span>
+                      </div>
+                      <div style="font-size:12px;color:#665748;">${sk.description}</div>
+                    </div>
+                    <button class="mini-btn gold" data-cast="${sk.id}">Cast</button>
+                  </div>
+                `;
+              })
               .join('')}
           </div>
         </div>
@@ -731,35 +784,101 @@ export class HudController {
         });
       });
     } else if (this.openWin === 'quests') {
+      const allQuests = Object.values(QUESTS);
       this.windowHostEl.innerHTML = `
-        <div class="ro-window">
+        <div class="ro-window wide">
           <div class="ro-win-head">
-            <h3 class="ro-win-title">📜 Adventurer Quest Log</h3>
+            <h3 class="ro-win-title">📜 Adventurer Quest Log (Main Story & Eden Bounties)</h3>
             <button class="ro-close" data-close>✕</button>
           </div>
           <div class="ro-win-body">
-            ${Object.values(QUESTS)
+            ${allQuests
               .map((q) => {
                 const prog = s.quests[q.id];
-                const status = !prog
-                  ? 'Available at Captain Yolk'
-                  : prog.turnedIn
-                    ? '✅ Completed & Claimed'
-                    : prog.completed
-                      ? '🌟 Ready to Turn In at Captain Yolk!'
-                      : `In Progress: ${prog.progress} / ${q.objective.required} ${q.objective.targetName}`;
+                const locked = q.prereqQuestId && !s.quests[q.prereqQuestId]?.turnedIn;
+                const status = locked
+                  ? `🔒 Requires "${QUESTS[q.prereqQuestId!]?.title}"`
+                  : !prog
+                    ? `Available (Lv.${q.minLevel}+)`
+                    : prog.turnedIn
+                      ? q.repeatable
+                        ? `✅ Completed ${prog.timesCompleted ?? 1}x (Repeatable!)`
+                        : '✅ Completed & Claimed'
+                      : prog.completed
+                        ? '🌟 Ready to Turn In!'
+                        : `In Progress: ${prog.progress} / ${q.objective.required} ${q.objective.targetName}`;
                 return `
-                  <div class="inv-card" style="margin-bottom:9px;display:block;">
+                  <div class="inv-card" style="margin-bottom:8px;display:block;opacity:${locked ? '0.62' : '1'};">
                     <div style="display:flex;justify-content:space-between;align-items:center;">
-                      <strong style="font-family:'Fredoka',sans-serif;font-size:15px;">${q.title}</strong>
+                      <div>
+                        <span class="quest-tag ${q.category}">${q.category.toUpperCase()}</span>
+                        <strong style="font-family:'Fredoka',sans-serif;font-size:14.5px;">${q.title}</strong>
+                      </div>
                       <span style="font-size:11.5px;font-weight:800;color:#b85c00;">+${q.rewardExp} EXP · +${q.rewardZeny}z</span>
                     </div>
-                    <div style="font-size:12px;color:#5a4a3a;margin:4px 0;">${q.description}</div>
+                    <div style="font-size:12px;color:#5a4a3a;margin:3px 0;">${q.description}</div>
                     <div style="font-size:12px;font-weight:800;color:${prog?.completed ? '#237032' : '#3867d6'};">${status}</div>
                   </div>
                 `;
               })
               .join('')}
+          </div>
+        </div>
+      `;
+    } else if (this.openWin === 'worldmap') {
+      this.windowHostEl.innerHTML = `
+        <div class="ro-window wide">
+          <div class="ro-win-head">
+            <h3 class="ro-win-title">🗺️ Tamago Kingdom World Map & Live MVP Tracker</h3>
+            <button class="ro-close" data-close>✕</button>
+          </div>
+          <div class="ro-win-body">
+            <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;">🌍 Escalating Progression Ladder (6 Maps)</div>
+            <div class="world-map-grid">
+              ${MAP_ORDER.map((mid) => {
+                const m = MAPS[mid];
+                const discovered = s.discoveredMaps.includes(mid);
+                const isHere = s.mapId === mid;
+                const mobNames = m.monsterSpawns.map((ms) => `${MONSTERS[ms.defId].name} (Lv.${MONSTERS[ms.defId].level})`).join(', ');
+                return `
+                  <div class="map-node-card ${isHere ? 'current' : ''} ${discovered ? '' : 'locked'}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <strong style="font-family:'Fredoka',sans-serif;font-size:14px;">${m.tier === 0 ? '🏰' : `T${m.tier}`} ${m.name.split(' (')[0]}</strong>
+                      <span class="zone-badge ${m.safeZone ? 'safe' : 'combat'}">${m.recommendedLv}</span>
+                    </div>
+                    <div style="font-size:11.5px;color:#5e4d3e;margin:4px 0;">${m.subtitle}</div>
+                    <div style="font-size:11px;color:#3f553c;font-weight:700;">${mobNames || 'Safe Town · Kafra, Job Master, Shop, Quest & Blacksmith'}</div>
+                    <div style="margin-top:6px;font-size:11px;font-weight:800;color:${isHere ? '#244594' : discovered ? '#2b8a3e' : '#868e96'};">
+                      ${isHere ? '📍 You are here' : discovered ? '✓ Discovered (Kafra Warp Unlocked)' : '🔒 Walk through portal to discover'}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;">👑 Live MVP & Mini-Boss Status</div>
+            ${
+              this.bossStatuses.length === 0
+                ? '<div style="font-size:12px;color:#6c5c4c;">Loading boss status...</div>'
+                : this.bossStatuses
+                    .map(
+                      (b) => `
+                  <div class="boss-row">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                      <img src="/assets/monsters/mob_${b.defId}.png" style="width:42px;height:42px;object-fit:contain;" />
+                      <div>
+                        <div style="font-family:'Fredoka',sans-serif;font-size:14px;">${b.isMvp ? '👑 ' : '⭐ '}${b.name} (Lv.${b.level})</div>
+                        <div style="font-size:11.5px;color:#645444;">Location: <strong>${b.mapName}</strong></div>
+                      </div>
+                    </div>
+                    <span class="${b.alive ? 'status-alive' : 'status-dead'}">
+                      ${b.alive ? '● ALIVE NOW' : `⏳ Respawns in ${b.respawnInSec}s`}
+                    </span>
+                  </div>
+                `,
+                    )
+                    .join('')
+            }
           </div>
         </div>
       `;
@@ -779,8 +898,9 @@ export class HudController {
     let bodyHtml = '';
 
     if (npc.role === 'kafra') {
+      const warpTargets = MAP_ORDER.filter((id) => id !== 'tamago_town');
       bodyHtml = `
-        <div class="npc-action-grid">
+        <div class="npc-action-grid" style="margin-bottom:12px;">
           <button class="npc-card-btn" data-npc="kafra_heal">
             <div style="font-family:'Fredoka',sans-serif;font-size:15px;color:#237032;">💚 Free Full HP & SP Restore</div>
             <div style="font-size:12px;color:#625343;margin-top:3px;">Instantly refresh your chick back to 100%!</div>
@@ -789,14 +909,25 @@ export class HudController {
             <div style="font-family:'Fredoka',sans-serif;font-size:15px;color:#3867d6;">📍 Set Save Point Here</div>
             <div style="font-size:12px;color:#625343;margin-top:3px;">Butterfly Wings & Respawn bring you to Prontera.</div>
           </button>
-          <button class="npc-card-btn" data-warp="sunny_field">
-            <div style="font-family:'Fredoka',sans-serif;font-size:15px;color:#b85c00;">🌿 Warp → Sunny Meadow (Lv 1–4)</div>
-            <div style="font-size:12px;color:#625343;margin-top:3px;">Hunt Tamago Porings & Leafy Fabres!</div>
-          </button>
-          <button class="npc-card-btn" data-warp="sakura_shrine">
-            <div style="font-family:'Fredoka',sans-serif;font-size:15px;color:#c9184a;">🌸 Warp → Sakura Shrine (Lv 5–10 MVP)</div>
-            <div style="font-size:12px;color:#625343;margin-top:3px;">Battle Clover Lunatics & King Eggy [MVP]!</div>
-          </button>
+        </div>
+        <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:7px;">✨ Kafra Warp Service (Discover maps on foot to unlock!)</div>
+        <div class="npc-action-grid">
+          ${warpTargets
+            .map((mid) => {
+              const m = MAPS[mid];
+              const unlocked = s.discoveredMaps.includes(mid);
+              const canPay = s.zeny >= m.warpCost;
+              return `
+                <button class="npc-card-btn" data-warp="${mid}" ${unlocked && canPay ? '' : 'disabled'} style="opacity:${unlocked ? '1' : '0.6'};">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="font-family:'Fredoka',sans-serif;font-size:14px;">${unlocked ? '🌀' : '🔒'} ${m.name.split(' (')[0]}</span>
+                    <span style="font-size:11px;font-weight:800;color:#b85c00;">${m.warpCost === 0 ? 'FREE' : `${m.warpCost}z`}</span>
+                  </div>
+                  <div style="font-size:11.5px;color:#625343;margin-top:2px;">${m.recommendedLv} · ${unlocked ? 'Click to Warp' : 'Walk through portal to unlock'}</div>
+                </button>
+              `;
+            })
+            .join('')}
         </div>
       `;
     } else if (npc.role === 'jobmaster') {
@@ -849,34 +980,188 @@ export class HudController {
           }).join('')}
         </div>
       `;
-    } else if (npc.role === 'quest') {
-      bodyHtml = Object.values(QUESTS)
-        .map((q) => {
-          const prog = s.quests[q.id];
-          let actionBtn = `<button class="mini-btn gold" data-q-accept="${q.id}">Accept Quest</button>`;
-          if (prog?.turnedIn) {
-            actionBtn = `<span style="font-size:12px;font-weight:800;color:#237032;">✅ Claimed</span>`;
-          } else if (prog?.completed) {
-            actionBtn = `<button class="mini-btn green" data-q-turnin="${q.id}">🎁 Claim Reward!</button>`;
-          } else if (prog) {
-            actionBtn = `<span style="font-size:12px;font-weight:800;color:#3867d6;">${prog.progress}/${q.objective.required}</span>`;
-          }
-          return `
-            <div class="inv-card" style="margin-bottom:9px;">
-              <div style="flex:1;">
-                <div style="font-family:'Fredoka',sans-serif;font-size:15px;">${q.title}</div>
-                <div style="font-size:12px;color:#5e4d3e;">${q.description}</div>
-                <div style="font-size:11.5px;font-weight:800;color:#b85c00;margin-top:3px;">
-                  Rewards: +${q.rewardExp} Base EXP · +${q.rewardJobExp} Job EXP · +${q.rewardZeny}z${
-                    q.rewardItems ? ' · ' + q.rewardItems.map((r) => `${r.quantity}x ${ITEMS[r.itemId]?.name}`).join(', ') : ''
-                  }
+    } else if (npc.role === 'blacksmith') {
+      const tabHeader = `
+        <div class="tab-bar">
+          <button class="tab-btn ${this.blacksmithTab === 'refine' ? 'active' : ''}" data-bs-tab="refine">⚒️ Refine (+1..+10)</button>
+          <button class="tab-btn ${this.blacksmithTab === 'craft' ? 'active' : ''}" data-bs-tab="craft">🔥 Craft Epic Gear</button>
+          <button class="tab-btn ${this.blacksmithTab === 'cards' ? 'active' : ''}" data-bs-tab="cards">🃏 Slot Monster Cards</button>
+          <span style="margin-left:auto;font-family:'Fredoka',sans-serif;font-size:14px;align-self:center;">🪙 ${s.zeny.toLocaleString()}z</span>
+        </div>
+      `;
+
+      if (this.blacksmithTab === 'refine') {
+        const slots: { key: EquipSlot; label: string }[] = [
+          { key: 'weapon', label: 'Weapon' },
+          { key: 'armor', label: 'Armor' },
+          { key: 'headgear', label: 'Headgear' },
+          { key: 'accessory', label: 'Accessory' },
+        ];
+        bodyHtml = `
+          ${tabHeader}
+          <div style="font-size:12px;color:#5a4632;margin-bottom:10px;font-weight:700;">
+            ✨ Safe +1 to +4 (100% success!). +5 to +10 boosts power dramatically — failed attempts drop -1 refine level and NEVER destroy your gear!
+          </div>
+          <div class="inv-grid">
+            ${slots
+              .map((sl) => {
+                const eqId = s.equipment[sl.key];
+                const item = eqId ? ITEMS[eqId] : null;
+                const lv = s.equipmentRefines?.[sl.key] ?? 0;
+                const { oreId, zeny } = getRefineCost(sl.key, lv);
+                const ore = ITEMS[oreId];
+                const ownedOre = s.inventory.find((i) => i.itemId === oreId)?.quantity ?? 0;
+                const ratePct = Math.round(getRefineSuccessRate(lv) * 100);
+                const canRefine = Boolean(item && lv < 10 && ownedOre >= 1 && s.zeny >= zeny);
+                return `
+                  <div class="inv-card" style="display:block;">
+                    <div style="display:flex;align-items:center;gap:9px;margin-bottom:6px;">
+                      <span style="font-size:26px;">${item ? item.icon : '▫️'}</span>
+                      <div style="flex:1;">
+                        <div style="font-size:10.5px;color:#786552;font-weight:800;">${sl.label}</div>
+                        <div style="font-weight:800;font-size:13.5px;">
+                          ${lv > 0 ? `<span class="refine-badge ${lv >= 7 ? 'high' : ''}">+${lv}</span>` : ''}
+                          ${item ? item.name : 'Nothing Equipped'}
+                        </div>
+                      </div>
+                    </div>
+                    ${
+                      item && lv < 10
+                        ? `
+                      <div style="font-size:11.5px;color:#5e4d3e;margin-bottom:6px;">
+                        Cost: <strong>1x ${ore?.icon} ${ore?.name}</strong> (own ${ownedOre}) · <strong>${zeny}z</strong><br/>
+                        Success to +${lv + 1}: <strong style="color:${ratePct === 100 ? '#2b8a3e' : '#d9480f'};">${ratePct}%</strong>
+                      </div>
+                      <button class="mini-btn ${canRefine ? 'gold' : ''}" style="width:100%;" data-refine="${sl.key}" ${canRefine ? '' : 'disabled'}>
+                        ⚒️ Refine to +${lv + 1}
+                      </button>
+                    `
+                        : `<div style="font-size:11.5px;color:#868e96;font-weight:700;">${item ? '🌟 MAX +10 REACHED!' : 'Equip gear to refine'}</div>`
+                    }
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `;
+      } else if (this.blacksmithTab === 'craft') {
+        bodyHtml = `
+          ${tabHeader}
+          <div class="inv-grid">
+            ${CRAFT_RECIPES.map((rec) => {
+              const res = ITEMS[rec.resultItemId];
+              const canCraft =
+                s.zeny >= rec.zenyCost &&
+                rec.ingredients.every(
+                  (ing) => (s.inventory.find((i) => i.itemId === ing.itemId)?.quantity ?? 0) >= ing.quantity,
+                );
+              return `
+                <div class="inv-card" style="display:block;">
+                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;">
+                    <span style="font-size:26px;">${res?.icon}</span>
+                    <div>
+                      <div style="font-weight:800;font-size:13.5px;">[T${rec.tier}] ${res?.name}</div>
+                      <div style="font-size:11px;color:#6c5c4c;">${res?.description}</div>
+                    </div>
+                  </div>
+                  <div style="font-size:11px;color:#4f3d2b;margin-bottom:7px;">
+                    ${rec.ingredients
+                      .map((ing) => {
+                        const own = s.inventory.find((i) => i.itemId === ing.itemId)?.quantity ?? 0;
+                        const ok = own >= ing.quantity;
+                        return `<span style="color:${ok ? '#2b8a3e' : '#c92a2a'};font-weight:800;">${ITEMS[ing.itemId]?.icon}${ITEMS[ing.itemId]?.name} ${own}/${ing.quantity}</span>`;
+                      })
+                      .join(' · ')}
+                    &nbsp;· <strong>${rec.zenyCost}z</strong>
+                  </div>
+                  <button class="mini-btn ${canCraft ? 'green' : ''}" style="width:100%;" data-craft="${rec.id}" ${canCraft ? '' : 'disabled'}>
+                    🔥 Forge ${res?.name}
+                  </button>
                 </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      } else {
+        const ownedCards = s.inventory.filter((e) => ITEMS[e.itemId]?.category === 'card' && e.quantity > 0);
+        const slots: EquipSlot[] = ['weapon', 'armor', 'headgear', 'accessory'];
+        bodyHtml = `
+          ${tabHeader}
+          <div style="font-size:12px;color:#5a4632;margin-bottom:10px;font-weight:700;">
+            🃏 Hunt monsters & MVPs for rare Monster Cards, then slot them into any equipped gear piece!
+          </div>
+          ${
+            ownedCards.length === 0
+              ? '<div style="padding:18px;text-align:center;color:#7a6754;background:#fff;border:2px dashed #d9c39b;border-radius:12px;">No Monster Cards in your backpack yet! Defeat Porings, Lunatics, Crystal Golems, or MVPs to find rare Cards!</div>'
+              : ownedCards
+                  .map((entry) => {
+                    const card = ITEMS[entry.itemId];
+                    return `
+                      <div class="inv-card" style="margin-bottom:8px;display:block;border-color:#c084fc;background:#faf5ff;">
+                        <div style="font-weight:800;font-size:14px;color:#581c87;">🃏 ${card.name} (x${entry.quantity})</div>
+                        <div style="font-size:12px;color:#6b21a8;margin:3px 0 8px;">Effect: <strong>${card.cardEffect?.summary}</strong></div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          ${slots
+                            .map((sl) => {
+                              const hasEq = Boolean(s.equipment[sl]);
+                              return `<button class="mini-btn gold" data-slot-card="${card.id}" data-target-slot="${sl}" ${hasEq ? '' : 'disabled'}>Slot into ${sl.toUpperCase()}</button>`;
+                            })
+                            .join('')}
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
+        `;
+      }
+    } else if (npc.role === 'quest') {
+      const quests = Object.values(QUESTS).filter(
+        (q) =>
+          (q.giverNpcId === npc.id || q.turnInNpcId === npc.id) &&
+          (this.questNpcTab === 'main' ? q.category === 'main' : q.category !== 'main'),
+      );
+      bodyHtml = `
+        <div class="tab-bar">
+          <button class="tab-btn ${this.questNpcTab === 'main' ? 'active' : ''}" data-q-tab="main">⭐ Main Story (8 Chapters)</button>
+          <button class="tab-btn ${this.questNpcTab === 'bounty' ? 'active' : ''}" data-q-tab="bounty">🎯 Repeatable Bounties & Supplies</button>
+        </div>
+        ${quests.map((q) => this.renderQuestCardHtml(q, s)).join('')}
+      `;
+    } else if (npc.role === 'scout') {
+      const localQuests = Object.values(QUESTS).filter((q) => q.giverNpcId === npc.id || q.turnInNpcId === npc.id);
+      bodyHtml = `
+        <div style="display:flex;gap:10px;margin-bottom:12px;">
+          <button class="mini-btn green" data-npc="kafra_heal">💚 Free Outpost HP/SP Rest</button>
+          <span style="margin-left:auto;font-family:'Fredoka',sans-serif;font-size:14px;">🪙 ${s.zeny.toLocaleString()}z</span>
+        </div>
+        ${
+          localQuests.length > 0
+            ? `<div style="font-family:'Fredoka',sans-serif;font-size:14px;margin-bottom:6px;">📜 Local Zone Quests</div>
+               ${localQuests.map((q) => this.renderQuestCardHtml(q, s)).join('')}`
+            : ''
+        }
+        <div style="font-family:'Fredoka',sans-serif;font-size:14px;margin:10px 0 6px;">🧪 Emergency Field Supplies</div>
+        <div class="shop-list">
+          ${SCOUT_SHOP_STOCK.map((itemId) => {
+            const item = ITEMS[itemId];
+            if (!item) return '';
+            const affordable = s.zeny >= item.price;
+            return `
+              <div class="inv-card">
+                <span style="font-size:22px;">${item.icon}</span>
+                <div style="flex:1;min-width:0;">
+                  <div style="font-weight:800;font-size:12.5px;">${item.name}</div>
+                  <div style="font-size:10.5px;color:#685747;">${item.description}</div>
+                </div>
+                <button class="mini-btn ${affordable ? 'green' : ''}" data-scout-buy="${item.id}" ${affordable ? '' : 'disabled'}>
+                  ${item.price}z
+                </button>
               </div>
-              <div>${actionBtn}</div>
-            </div>
-          `;
-        })
-        .join('');
+            `;
+          }).join('')}
+        </div>
+      `;
     }
 
     this.windowHostEl.innerHTML = `
@@ -895,7 +1180,7 @@ export class HudController {
       </div>
     `;
 
-    // Wire NPC interactive buttons
+    // Wire all NPC action listeners
     this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-npc]').forEach((b) => {
       b.addEventListener('click', () => {
         sound.heal();
@@ -921,9 +1206,51 @@ export class HudController {
         this.net.npcAction({ action: 'shop_buy', itemId: b.dataset.buy!, quantity: 1 });
       });
     });
+    this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-scout-buy]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sound.coin();
+        this.net.npcAction({ action: 'scout_buy', itemId: b.dataset.scoutBuy!, quantity: 1 });
+      });
+    });
     this.windowHostEl.querySelector('[data-sell-junk]')?.addEventListener('click', () => {
       sound.coin();
       this.net.npcAction({ action: 'shop_sell_junk' });
+    });
+    this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-bs-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sound.click();
+        this.blacksmithTab = b.dataset.bsTab as BlacksmithTab;
+        this.renderWindow();
+      });
+    });
+    this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-q-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sound.click();
+        this.questNpcTab = b.dataset.qTab as 'main' | 'bounty';
+        this.renderWindow();
+      });
+    });
+    this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-refine]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sound.click();
+        this.net.npcAction({ action: 'blacksmith_refine', slot: b.dataset.refine as EquipSlot });
+      });
+    });
+    this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-craft]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sound.levelUp();
+        this.net.npcAction({ action: 'blacksmith_craft', recipeId: b.dataset.craft! });
+      });
+    });
+    this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-slot-card]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sound.heal();
+        this.net.npcAction({
+          action: 'blacksmith_slot_card',
+          cardItemId: b.dataset.slotCard!,
+          slot: b.dataset.targetSlot as EquipSlot,
+        });
+      });
     });
     this.windowHostEl.querySelectorAll<HTMLButtonElement>('[data-q-accept]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -939,13 +1266,48 @@ export class HudController {
     });
   }
 
+  private renderQuestCardHtml(q: (typeof QUESTS)[string], s: PlayerState): string {
+    const prog = s.quests[q.id];
+    const locked = Boolean(q.prereqQuestId && !s.quests[q.prereqQuestId]?.turnedIn);
+
+    let actionBtn = `<button class="mini-btn gold" data-q-accept="${q.id}">Accept</button>`;
+    if (locked) {
+      actionBtn = `<span style="font-size:11px;font-weight:800;color:#868e96;">🔒 Locked</span>`;
+    } else if (prog?.turnedIn) {
+      actionBtn = q.repeatable
+        ? `<button class="mini-btn gold" data-q-accept="${q.id}">Repeat (${prog.timesCompleted ?? 1}x)</button>`
+        : `<span style="font-size:12px;font-weight:800;color:#237032;">✅ Done</span>`;
+    } else if (prog?.completed) {
+      actionBtn = `<button class="mini-btn green" data-q-turnin="${q.id}">🎁 Claim!</button>`;
+    } else if (prog) {
+      actionBtn = `<span style="font-size:12px;font-weight:800;color:#3867d6;">${prog.progress}/${q.objective.required}</span>`;
+    }
+
+    return `
+      <div class="inv-card" style="margin-bottom:8px;opacity:${locked ? '0.62' : '1'};">
+        <div style="flex:1;">
+          <div style="font-family:'Fredoka',sans-serif;font-size:14.5px;">
+            <span class="quest-tag ${q.category}">${q.category.toUpperCase()}</span>${q.title}
+          </div>
+          <div style="font-size:12px;color:#5e4d3e;">${q.description}</div>
+          <div style="font-size:11px;font-weight:800;color:#b85c00;margin-top:3px;">
+            +${q.rewardExp} Base · +${q.rewardJobExp} Job · +${q.rewardZeny}z${
+              q.rewardItems ? ' · ' + q.rewardItems.map((r) => `${r.quantity}x ${ITEMS[r.itemId]?.name}`).join(', ') : ''
+            }
+          </div>
+        </div>
+        <div>${actionBtn}</div>
+      </div>
+    `;
+  }
+
   private startMinimapLoop(): void {
     const draw = () => {
       if (this.loggedIn) {
         const state = this.scene.getMinimapState();
         const map = MAPS[state.mapId];
         this.minimapTitleEl.textContent = map.name.split(' (')[0];
-        this.minimapBadgeEl.textContent = map.safeZone ? 'SAFE' : 'COMBAT';
+        this.minimapBadgeEl.textContent = map.safeZone ? 'SAFE' : map.recommendedLv;
         this.minimapBadgeEl.className = `zone-badge ${map.safeZone ? 'safe' : 'combat'}`;
 
         const ctx = this.minimapCanvas.getContext('2d');
@@ -954,14 +1316,20 @@ export class HudController {
           const ch = this.minimapCanvas.height;
           ctx.clearRect(0, 0, cw, ch);
 
-          // Background by theme
-          ctx.fillStyle = map.theme === 'town' ? '#86ce72' : map.theme === 'meadow' ? '#7ac962' : '#96d48a';
+          const bgMap: Record<string, string> = {
+            town: '#86ce72',
+            meadow: '#7ac962',
+            sakura: '#96d48a',
+            cavern: '#273454',
+            desert: '#e8bc6d',
+            citadel: '#2d2342',
+          };
+          ctx.fillStyle = bgMap[map.theme] ?? '#7ac962';
           ctx.fillRect(0, 0, cw, ch);
 
           const sx = cw / map.width;
           const sy = ch / map.height;
 
-          // Town plaza or shrine circle marker
           if (map.theme === 'town') {
             ctx.fillStyle = '#efe0be';
             ctx.fillRect(725 * sx, 110 * sy, 150 * sx, 990 * sy);
@@ -972,11 +1340,23 @@ export class HudController {
           } else if (map.theme === 'sakura') {
             ctx.fillStyle = '#f2d9e6';
             ctx.beginPath();
-            ctx.arc(800 * sx, 450 * sy, 260 * sx, 0, Math.PI * 2);
+            ctx.arc(800 * sx, 480 * sy, 260 * sx, 0, Math.PI * 2);
             ctx.fill();
+          } else if (map.theme === 'cavern') {
+            ctx.fillStyle = 'rgba(103, 232, 249, 0.35)';
+            ctx.beginPath();
+            ctx.arc(850 * sx, 560 * sy, 220 * sx, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (map.theme === 'desert') {
+            ctx.fillStyle = '#48cae4';
+            ctx.beginPath();
+            ctx.ellipse(565 * sx, 955 * sy, 150 * sx, 90 * sy, 0, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (map.theme === 'citadel') {
+            ctx.fillStyle = '#7f1d3a';
+            ctx.fillRect(790 * sx, 360 * sy, 120 * sx, 810 * sy);
           }
 
-          // Portals (cyan rings)
           for (const p of map.portals) {
             ctx.fillStyle = '#00b4d8';
             ctx.beginPath();
@@ -987,21 +1367,18 @@ export class HudController {
             ctx.stroke();
           }
 
-          // NPCs (royal blue squares)
           for (const npc of getNpcsOnMap(map.id)) {
             ctx.fillStyle = '#3a86ff';
             ctx.fillRect(npc.x * sx - 3, npc.y * sy - 3, 6, 6);
           }
 
-          // Monsters (red dots, gold star for MVP!)
           for (const m of state.monsters) {
-            ctx.fillStyle = m.isMvp ? '#ffd700' : '#ff4d6d';
+            ctx.fillStyle = m.isMvp ? '#ffd700' : m.isMiniBoss ? '#38bdf8' : '#ff4d6d';
             ctx.beginPath();
-            ctx.arc(m.x * sx, m.y * sy, m.isMvp ? 5 : 2.6, 0, Math.PI * 2);
+            ctx.arc(m.x * sx, m.y * sy, m.isMvp ? 5.2 : m.isMiniBoss ? 4.2 : 2.5, 0, Math.PI * 2);
             ctx.fill();
           }
 
-          // Other multiplayer players (white/cyan dots)
           for (const pl of state.players) {
             if (this.self && pl.id === this.self.id) continue;
             ctx.fillStyle = '#ffffff';
@@ -1010,7 +1387,6 @@ export class HudController {
             ctx.fill();
           }
 
-          // Self (bright gold dot with outline)
           if (state.self) {
             ctx.fillStyle = '#ffbe0b';
             ctx.strokeStyle = '#222';

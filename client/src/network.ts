@@ -1,7 +1,10 @@
 import { io, type Socket } from 'socket.io-client';
 import type {
+  BossStatusEntry,
+  BossTelegraphEvent,
   ChatMessage,
   CombatEvent,
+  EquipSlot,
   GroundLoot,
   JobId,
   MapId,
@@ -34,6 +37,8 @@ export interface NetworkHandlers {
   onLootSpawn?: (loot: GroundLoot) => void;
   onLootRemove?: (uid: string) => void;
   onCombatEvent?: (event: CombatEvent) => void;
+  onBossTelegraph?: (tg: BossTelegraphEvent) => void;
+  onBossStatus?: (statuses: BossStatusEntry[]) => void;
   onChatMessage?: (msg: ChatMessage) => void;
 }
 
@@ -41,7 +46,6 @@ export class GameNetwork {
   private socket: Socket;
 
   constructor(private handlers: NetworkHandlers) {
-    // Connects cleanly via Vite proxy on dev port 5173 or direct backend URL
     const url = window.location.origin;
     this.socket = io(url, {
       transports: ['websocket', 'polling'],
@@ -57,6 +61,8 @@ export class GameNetwork {
     this.socket.on('loot:spawn', (l: GroundLoot) => this.handlers.onLootSpawn?.(l));
     this.socket.on('loot:remove', (d: { uid: string }) => this.handlers.onLootRemove?.(d.uid));
     this.socket.on('combat:event', (e: CombatEvent) => this.handlers.onCombatEvent?.(e));
+    this.socket.on('boss:telegraph', (tg: BossTelegraphEvent) => this.handlers.onBossTelegraph?.(tg));
+    this.socket.on('world:boss_status', (st: BossStatusEntry[]) => this.handlers.onBossStatus?.(st));
     this.socket.on('chat:message', (m: ChatMessage) => this.handlers.onChatMessage?.(m));
   }
 
@@ -96,7 +102,7 @@ export class GameNetwork {
     this.socket.emit('player:use_item', { itemId });
   }
 
-  public unequip(slot: 'weapon' | 'armor' | 'headgear' | 'accessory'): void {
+  public unequip(slot: EquipSlot): void {
     this.socket.emit('player:unequip', { slot });
   }
 
@@ -111,17 +117,28 @@ export class GameNetwork {
       | 'kafra_warp'
       | 'job_change'
       | 'shop_buy'
+      | 'scout_buy'
       | 'shop_sell'
       | 'shop_sell_junk'
       | 'quest_accept'
-      | 'quest_turnin';
+      | 'quest_turnin'
+      | 'blacksmith_refine'
+      | 'blacksmith_craft'
+      | 'blacksmith_slot_card';
     targetMapId?: MapId;
     jobId?: JobId;
     itemId?: string;
     quantity?: number;
     questId?: string;
+    slot?: EquipSlot;
+    recipeId?: string;
+    cardItemId?: string;
   }): void {
     this.socket.emit('player:npc_action', payload);
+  }
+
+  public requestBossStatus(): void {
+    this.socket.emit('boss:request_status');
   }
 
   public respawn(): void {

@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   computeDerivedStats,
+  EMPTY_CARDS,
+  EMPTY_REFINES,
   getBaseExpForNextLevel,
   getJobExpForNextLevel,
   JOBS,
   MAPS,
   SKILLS,
   type JobId,
+  type MapId,
   type PlayerState,
 } from '@tamago/shared';
 
@@ -22,6 +25,44 @@ export class CharacterStore {
     this.load();
   }
 
+  private migrateCharacter(char: PlayerState): PlayerState {
+    if (!char.equipmentRefines) {
+      char.equipmentRefines = { ...EMPTY_REFINES };
+    }
+    if (!char.equipmentCards) {
+      char.equipmentCards = { ...EMPTY_CARDS };
+    }
+    if (!Array.isArray(char.discoveredMaps) || char.discoveredMaps.length === 0) {
+      const discovered = new Set<MapId>(['tamago_town', 'sunny_field']);
+      if (MAPS[char.mapId]) discovered.add(char.mapId);
+      char.discoveredMaps = Array.from(discovered);
+    }
+    if (!MAPS[char.mapId]) {
+      char.mapId = 'tamago_town';
+      char.x = MAPS.tamago_town.spawnX;
+      char.y = MAPS.tamago_town.spawnY;
+    }
+    if (!MAPS[char.saveMapId]) {
+      char.saveMapId = 'tamago_town';
+    }
+    char.derived = computeDerivedStats(
+      char.job,
+      char.baseLv,
+      char.stats,
+      char.equipment,
+      char.buffs,
+      Date.now(),
+      char.equipmentRefines,
+      char.equipmentCards,
+    );
+    char.hp = Math.min(char.hp, char.derived.maxHp);
+    char.sp = Math.min(char.sp, char.derived.maxSp);
+    char.castingSkillId = null;
+    char.castEndTime = 0;
+    char.coopBonusPct = 0;
+    return char;
+  }
+
   private load(): void {
     try {
       if (!fs.existsSync(DATA_DIR)) {
@@ -31,15 +72,9 @@ export class CharacterStore {
       const raw = fs.readFileSync(SAVE_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as Record<string, PlayerState>;
       for (const [key, char] of Object.entries(parsed)) {
-        // Recompute derived stats in case balance changed
-        char.derived = computeDerivedStats(char.job, char.baseLv, char.stats, char.equipment, char.buffs);
-        char.hp = Math.min(char.hp, char.derived.maxHp);
-        char.sp = Math.min(char.sp, char.derived.maxSp);
-        char.castingSkillId = null;
-        char.castEndTime = 0;
-        this.characters.set(key.toLowerCase(), char);
+        this.characters.set(key.toLowerCase(), this.migrateCharacter(char));
       }
-      console.log(`[Store] Loaded ${this.characters.size} saved Tamago characters.`);
+      console.log(`[Store] Loaded & migrated ${this.characters.size} saved Tamago characters.`);
     } catch (err) {
       console.warn('[Store] Could not read characters.json, starting fresh:', err);
     }
@@ -75,7 +110,7 @@ export class CharacterStore {
     const key = cleanName.toLowerCase();
     const existing = this.characters.get(key);
     if (existing) {
-      existing.derived = computeDerivedStats(existing.job, existing.baseLv, existing.stats, existing.equipment, existing.buffs);
+      this.migrateCharacter(existing);
       if (existing.hp <= 0) existing.hp = Math.floor(existing.derived.maxHp * 0.6);
       return existing;
     }
@@ -85,7 +120,6 @@ export class CharacterStore {
     const spawnMap = MAPS.tamago_town;
 
     const stats = { str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 };
-    // Subtle tailored starter stats for non-novice starter picks
     if (job === 'swordsman') { stats.str = 8; stats.vit = 7; }
     else if (job === 'acolyte') { stats.int = 8; stats.vit = 6; }
     else if (job === 'archer') { stats.dex = 8; stats.agi = 7; }
@@ -100,6 +134,8 @@ export class CharacterStore {
       headgear: null,
       accessory: null,
     };
+    const equipmentRefines = { ...EMPTY_REFINES };
+    const equipmentCards = { ...EMPTY_CARDS };
 
     const learnedSkills: Record<string, number> = { first_aid: 1 };
     const hotbar: (string | null)[] = new Array(9).fill(null);
@@ -115,7 +151,7 @@ export class CharacterStore {
     hotbar[5] = 'item:blue_potion';
     hotbar[6] = 'item:butterfly_wing';
 
-    const derived = computeDerivedStats(job, 1, stats, equipment);
+    const derived = computeDerivedStats(job, 1, stats, equipment, undefined, Date.now(), equipmentRefines, equipmentCards);
 
     const fresh: PlayerState = {
       id: key,
@@ -141,13 +177,17 @@ export class CharacterStore {
       derived,
       hp: derived.maxHp,
       sp: derived.maxSp,
-      zeny: 350,
+      zeny: 450,
       inventory: [
         { itemId: 'red_potion', quantity: 10 },
         { itemId: 'blue_potion', quantity: 5 },
         { itemId: 'butterfly_wing', quantity: 2 },
+        { itemId: 'phracon', quantity: 2 },
       ],
       equipment,
+      equipmentRefines,
+      equipmentCards,
+      discoveredMaps: ['tamago_town', 'sunny_field'],
       learnedSkills,
       hotbar,
       quests: {},
@@ -155,6 +195,7 @@ export class CharacterStore {
       castingSkillId: null,
       castEndTime: 0,
       buffs: {},
+      coopBonusPct: 0,
     };
 
     this.characters.set(key, fresh);

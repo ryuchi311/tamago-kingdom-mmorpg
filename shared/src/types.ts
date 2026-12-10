@@ -17,6 +17,8 @@ export type FacingState = {
 
 export type StatKey = 'str' | 'agi' | 'vit' | 'int' | 'dex' | 'luk';
 
+export type ElementType = 'neutral' | 'water' | 'earth' | 'fire' | 'wind' | 'holy' | 'shadow';
+
 export interface BaseStats {
   str: number;
   agi: number;
@@ -38,18 +40,41 @@ export interface DerivedStats {
   crit: number;
   attackCooldownMs: number;
   moveSpeed: number;
+  bossDmgPct: number;
+  elementBonus?: Partial<Record<ElementType, number>>;
 }
 
-export type MapId = 'tamago_town' | 'sunny_field' | 'sakura_shrine';
+export type MapId =
+  | 'tamago_town'
+  | 'sunny_field'
+  | 'sakura_shrine'
+  | 'crystal_cavern'
+  | 'amber_desert'
+  | 'obsidian_citadel';
 
 export type EquipSlot = 'weapon' | 'armor' | 'headgear' | 'accessory';
 
-export type ItemCategory = 'consumable' | 'equipment' | 'etc';
+export type ItemCategory = 'consumable' | 'equipment' | 'etc' | 'ore' | 'card';
+
+export interface CardEffect {
+  targetSlot: EquipSlot | 'any';
+  atkBonus?: number;
+  matkBonus?: number;
+  defBonus?: number;
+  hpBonus?: number;
+  spBonus?: number;
+  critBonus?: number;
+  fleeBonus?: number;
+  bossDmgPct?: number;
+  statBonuses?: Partial<BaseStats>;
+  summary: string;
+}
 
 export interface ItemDef {
   id: string;
   name: string;
   category: ItemCategory;
+  tier?: 1 | 2 | 3 | 4;
   description: string;
   price: number;
   sellPrice: number;
@@ -64,6 +89,15 @@ export interface ItemDef {
   matkBonus?: number;
   defBonus?: number;
   statBonuses?: Partial<BaseStats>;
+  cardEffect?: CardEffect;
+}
+
+export interface CraftRecipeDef {
+  id: string;
+  resultItemId: string;
+  zenyCost: number;
+  tier: 2 | 3 | 4;
+  ingredients: { itemId: string; quantity: number }[];
 }
 
 export interface InventoryItem {
@@ -78,19 +112,23 @@ export interface EquipmentState {
   accessory: string | null;
 }
 
+export type EquipmentRefineState = Record<EquipSlot, number>;
+export type EquipmentCardState = Record<EquipSlot, string | null>;
+
 export type SkillTargetType = 'enemy' | 'self' | 'aoe_self' | 'aoe_enemy';
 
 export interface SkillDef {
   id: string;
   name: string;
   job: JobId;
+  element: ElementType;
   description: string;
   spCost: number;
   cooldownMs: number;
   castTimeMs: number;
   range: number;
   targetType: SkillTargetType;
-  powerMultiplier: number; // multiplier on ATK or MATK, or flat heal multiplier
+  powerMultiplier: number;
   isMagic: boolean;
   isHeal?: boolean;
   isBuff?: boolean;
@@ -101,9 +139,11 @@ export interface SkillDef {
   reqJobLv: number;
 }
 
+export type QuestCategory = 'main' | 'bounty' | 'side';
+
 export interface QuestObjective {
-  type: 'kill' | 'collect';
-  targetId: string; // monsterDefId or itemId
+  type: 'kill' | 'collect' | 'explore' | 'talk';
+  targetId: string; // monsterDefId, itemId, mapId, or npcId
   targetName: string;
   required: number;
 }
@@ -111,9 +151,14 @@ export interface QuestObjective {
 export interface QuestDef {
   id: string;
   title: string;
+  category: QuestCategory;
+  chapter?: number;
   giverNpcId: string;
+  turnInNpcId?: string;
   description: string;
   minLevel: number;
+  prereqQuestId?: string;
+  repeatable?: boolean;
   objective: QuestObjective;
   rewardExp: number;
   rewardJobExp: number;
@@ -126,6 +171,7 @@ export interface PlayerQuestProgress {
   progress: number;
   completed: boolean;
   turnedIn: boolean;
+  timesCompleted?: number;
 }
 
 export interface PlayerState {
@@ -155,8 +201,11 @@ export interface PlayerState {
   zeny: number;
   inventory: InventoryItem[];
   equipment: EquipmentState;
+  equipmentRefines: EquipmentRefineState;
+  equipmentCards: EquipmentCardState;
+  discoveredMaps: MapId[];
   learnedSkills: Record<string, number>;
-  hotbar: (string | null)[]; // item:<id> or skill:<id>
+  hotbar: (string | null)[];
   quests: Record<string, PlayerQuestProgress>;
   saveMapId: MapId;
   castingSkillId: string | null;
@@ -165,6 +214,7 @@ export interface PlayerState {
     blessingUntil?: number;
     agiUpUntil?: number;
   };
+  coopBonusPct?: number;
 }
 
 export interface PublicPlayer {
@@ -182,6 +232,7 @@ export interface PublicPlayer {
   baseLv: number;
   hp: number;
   maxHp: number;
+  weaponRefine: number;
   castingSkillId: string | null;
   castEndTime: number;
   buffs: {
@@ -190,12 +241,31 @@ export interface PublicPlayer {
   };
 }
 
-export type MonsterId = 'poring' | 'fabre' | 'lunatic' | 'king_eggy';
+export type MonsterId =
+  | 'poring'
+  | 'fabre'
+  | 'drops'
+  | 'lunatic'
+  | 'poporing'
+  | 'king_eggy'
+  | 'spore_chick'
+  | 'crystal_golem'
+  | 'shadow_bat'
+  | 'arch_marin'
+  | 'sand_peco'
+  | 'cactus_muka'
+  | 'desert_scorpion'
+  | 'egg_sphinx'
+  | 'cursed_knight'
+  | 'wraith_chick'
+  | 'abyss_chimera'
+  | 'emperor_bapho';
 
 export interface MonsterDef {
   id: MonsterId;
   name: string;
   level: number;
+  element: ElementType;
   maxHp: number;
   atk: number;
   def: number;
@@ -209,6 +279,18 @@ export interface MonsterDef {
   zenyMin: number;
   zenyMax: number;
   isMvp?: boolean;
+  isMiniBoss?: boolean;
+  assistRange?: number;
+  rangedVfx?: 'thorn' | 'shadow' | 'sand' | 'water';
+  telegraphAoe?: {
+    cooldownMs: number;
+    radius: number;
+    windupMs: number;
+    damageMult: number;
+    label: string;
+    color: string;
+  };
+  summonAtHalfHp?: MonsterId;
   scale: number;
   drops: { itemId: string; chance: number }[];
 }
@@ -218,6 +300,7 @@ export interface MonsterInstance {
   defId: MonsterId;
   name: string;
   level: number;
+  element: ElementType;
   mapId: MapId;
   x: number;
   y: number;
@@ -225,8 +308,31 @@ export interface MonsterInstance {
   maxHp: number;
   flipX: boolean;
   isMvp?: boolean;
+  isMiniBoss?: boolean;
   state: 'idle' | 'wander' | 'chase' | 'attack' | 'dead';
   targetPlayerId: string | null;
+}
+
+export interface BossStatusEntry {
+  defId: MonsterId;
+  name: string;
+  level: number;
+  mapId: MapId;
+  mapName: string;
+  isMvp: boolean;
+  alive: boolean;
+  respawnInSec: number;
+}
+
+export interface BossTelegraphEvent {
+  uid: string;
+  mapId: MapId;
+  x: number;
+  y: number;
+  radius: number;
+  windupMs: number;
+  label: string;
+  color: string;
 }
 
 export interface GroundLoot {
@@ -240,6 +346,7 @@ export interface GroundLoot {
   label: string;
   color: string;
   icon: string;
+  isRareCard?: boolean;
   createdAt: number;
 }
 
@@ -247,8 +354,8 @@ export interface NpcDef {
   id: string;
   name: string;
   title: string;
-  spriteKey: 'npc_kafra' | 'npc_jobmaster' | 'npc_shop' | 'npc_quest';
-  role: 'kafra' | 'jobmaster' | 'shop' | 'quest';
+  spriteKey: 'npc_kafra' | 'npc_jobmaster' | 'npc_shop' | 'npc_quest' | 'npc_blacksmith' | 'npc_scout';
+  role: 'kafra' | 'jobmaster' | 'shop' | 'quest' | 'blacksmith' | 'scout';
   mapId: MapId;
   x: number;
   y: number;
@@ -273,16 +380,20 @@ export interface MapPropDef {
   scale?: number;
   collides?: boolean;
   radius?: number;
+  tint?: number;
 }
 
 export interface MapDef {
   id: MapId;
   name: string;
   subtitle: string;
+  tier: 0 | 1 | 2 | 3 | 4 | 5;
+  recommendedLv: string;
+  warpCost: number;
   width: number;
   height: number;
   safeZone: boolean;
-  theme: 'town' | 'meadow' | 'sakura';
+  theme: 'town' | 'meadow' | 'sakura' | 'cavern' | 'desert' | 'citadel';
   spawnX: number;
   spawnY: number;
   portals: WarpPortalDef[];
@@ -291,7 +402,7 @@ export interface MapDef {
 }
 
 export interface CombatEvent {
-  type: 'damage' | 'heal' | 'miss' | 'crit' | 'levelup' | 'jobup' | 'skill' | 'buff' | 'mvp';
+  type: 'damage' | 'heal' | 'miss' | 'crit' | 'levelup' | 'jobup' | 'skill' | 'buff' | 'mvp' | 'card_drop' | 'boss_aoe';
   mapId: MapId;
   sourceId?: string;
   targetId?: string;
@@ -299,8 +410,10 @@ export interface CombatEvent {
   y: number;
   amount?: number;
   label?: string;
-  vfx?: SkillDef['vfx'];
+  vfx?: SkillDef['vfx'] | 'thorn' | 'shadow' | 'sand' | 'water';
+  elementNote?: 'weakness' | 'resist';
   isPlayerTarget?: boolean;
+  radius?: number;
 }
 
 export interface ChatMessage {

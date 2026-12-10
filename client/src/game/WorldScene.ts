@@ -1,10 +1,11 @@
 import Phaser from 'phaser';
 import {
+  ELEMENT_META,
   getNpcsOnMap,
   JOB_ORDER,
-  JOBS,
   MAPS,
   MONSTERS,
+  type BossTelegraphEvent,
   type ChatMessage,
   type CombatEvent,
   type Direction,
@@ -115,24 +116,21 @@ export class WorldScene extends Phaser.Scene {
   }
 
   public preload(): void {
-    // 32 Player job sprites (8 jobs x 4 directions)
     for (const job of JOB_ORDER) {
       for (const dir of DIRECTIONS) {
         this.load.image(`char_${job}_${dir}`, `/assets/characters/${job}_${dir}.png`);
       }
     }
 
-    // 4 Cute NPCs
-    this.load.image('npc_kafra', '/assets/npcs/npc_kafra.png');
-    this.load.image('npc_jobmaster', '/assets/npcs/npc_jobmaster.png');
-    this.load.image('npc_shop', '/assets/npcs/npc_shop.png');
-    this.load.image('npc_quest', '/assets/npcs/npc_quest.png');
+    // All 6 NPC sprites
+    for (const key of ['npc_kafra', 'npc_jobmaster', 'npc_shop', 'npc_quest', 'npc_blacksmith', 'npc_scout']) {
+      this.load.image(key, `/assets/npcs/${key}.png`);
+    }
 
-    // 4 Cute Ragnarok Monsters
-    this.load.image('mob_poring', '/assets/monsters/mob_poring.png');
-    this.load.image('mob_fabre', '/assets/monsters/mob_fabre.png');
-    this.load.image('mob_lunatic', '/assets/monsters/mob_lunatic.png');
-    this.load.image('mob_king_eggy', '/assets/monsters/mob_king_eggy.png');
+    // All 18 escalating Monster & MVP sprites
+    for (const mobId of Object.keys(MONSTERS)) {
+      this.load.image(`mob_${mobId}`, `/assets/monsters/mob_${mobId}.png`);
+    }
 
     // 6 Environment Props
     this.load.image('prop_fountain', '/assets/props/prop_fountain.png');
@@ -146,21 +144,18 @@ export class WorldScene extends Phaser.Scene {
   public create(): void {
     this.cameras.main.setBackgroundColor('#75c465');
 
-    // Target reticle under selected monster
     this.targetReticle = this.add.circle(0, 0, 34, 0xff4d6d, 0.16);
     this.targetReticle.setStrokeStyle(3, 0xff4d6d, 0.9);
     this.targetReticle.setScale(1, 0.56);
     this.targetReticle.setVisible(false);
     this.targetReticle.setDepth(5);
 
-    // Ground click destination ring
     this.clickMarker = this.add.circle(0, 0, 18, 0x4cc9f0, 0.18);
     this.clickMarker.setStrokeStyle(2.5, 0xfff3b0, 0.95);
     this.clickMarker.setScale(1, 0.56);
     this.clickMarker.setVisible(false);
     this.clickMarker.setDepth(4);
 
-    // Keyboard WASD + Space pickup
     if (this.input.keyboard) {
       this.wasdKeys = {
         w: this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.W, false),
@@ -170,12 +165,10 @@ export class WorldScene extends Phaser.Scene {
       };
     }
 
-    // Ground click-to-move (when clicking empty ground directly on canvas)
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer, currentlyOver: Phaser.GameObjects.GameObject[]) => {
       if (!this.selfId) return;
       if (pointer.event.target !== this.game.canvas) return;
       if (pointer.rightButtonDown()) return;
-      // Ignore if clicking directly on an interactive monster, NPC, or loot
       if (currentlyOver.length > 0) return;
 
       const wx = pointer.worldX;
@@ -186,7 +179,6 @@ export class WorldScene extends Phaser.Scene {
       this.cb?.onMoveTo(wx, wy);
     });
 
-    // Build initial preview town backdrop (so title screen has a living Tamago Prontera behind it!)
     this.buildMap('tamago_town');
     this.cameras.main.centerOn(800, 660);
 
@@ -261,16 +253,16 @@ export class WorldScene extends Phaser.Scene {
     mapId: MapId;
     self: { x: number; y: number } | null;
     players: { id: string; x: number; y: number }[];
-    monsters: { x: number; y: number; isMvp?: boolean }[];
+    monsters: { x: number; y: number; isMvp?: boolean; isMiniBoss?: boolean }[];
   } {
     const selfVis = this.selfId ? this.playerVisuals.get(this.selfId) : undefined;
     const players: { id: string; x: number; y: number }[] = [];
     for (const p of this.playerVisuals.values()) {
       players.push({ id: p.id, x: p.container.x, y: p.container.y });
     }
-    const monsters: { x: number; y: number; isMvp?: boolean }[] = [];
+    const monsters: { x: number; y: number; isMvp?: boolean; isMiniBoss?: boolean }[] = [];
     for (const m of this.monsterVisuals.values()) {
-      monsters.push({ x: m.container.x, y: m.container.y, isMvp: m.data.isMvp });
+      monsters.push({ x: m.container.x, y: m.container.y, isMvp: m.data.isMvp, isMiniBoss: m.data.isMiniBoss });
     }
     return {
       mapId: this.currentMapId,
@@ -285,7 +277,7 @@ export class WorldScene extends Phaser.Scene {
     const selfVis = this.playerVisuals.get(this.selfId);
     if (!selfVis) return false;
     let bestUid: string | null = null;
-    let bestD = 165;
+    let bestD = 175;
     for (const lv of this.lootVisuals.values()) {
       const d = Phaser.Math.Distance.Between(selfVis.container.x, selfVis.container.y, lv.container.x, lv.container.y);
       if (d < bestD) {
@@ -316,7 +308,6 @@ export class WorldScene extends Phaser.Scene {
     this.currentMapId = mapId;
     const map = MAPS[mapId];
 
-    // Destroy old static map objects
     for (const obj of this.mapStaticObjects) obj.destroy();
     this.mapStaticObjects = [];
     this.portalRings = [];
@@ -329,27 +320,38 @@ export class WorldScene extends Phaser.Scene {
       this.groundImage = null;
     }
 
+    const bgHex =
+      map.theme === 'cavern'
+        ? '#1a233b'
+        : map.theme === 'desert'
+          ? '#d9a452'
+          : map.theme === 'citadel'
+            ? '#1a1428'
+            : '#75c465';
+    this.cameras.main.setBackgroundColor(bgHex);
+
     const groundKey = ensureMapGroundTexture(this, map);
     this.groundImage = this.add.image(0, 0, groundKey).setOrigin(0, 0).setDepth(0);
     this.cameras.main.setBounds(0, 0, map.width, map.height);
 
-    // 1. Place Props with soft ground shadows and Y-depth sorting
+    // 1. Place Props
     for (const prop of map.props) {
       const scale = prop.scale ?? 1.0;
       const shadowW = prop.type === 'cottage' ? 195 * scale : prop.type === 'fountain' ? 165 * scale : 110 * scale;
       const shadowH = shadowW * 0.42;
-      const shadow = this.add.ellipse(prop.x, prop.y + 8, shadowW, shadowH, 0x1e3a1e, 0.24);
+      const shadow = this.add.ellipse(prop.x, prop.y + 8, shadowW, shadowH, 0x101820, 0.28);
       shadow.setDepth(2);
       this.mapStaticObjects.push(shadow);
 
       const img = this.add.image(prop.x, prop.y + 18, `prop_${prop.type}`);
       img.setOrigin(0.5, 0.88);
       img.setScale(scale);
+      if (prop.tint) img.setTint(prop.tint);
       img.setDepth(prop.y);
       this.mapStaticObjects.push(img);
     }
 
-    // 2. Place Glowing Ragnarok Warp Portals
+    // 2. Place Glowing Warp Portals
     for (const portal of map.portals) {
       const outer = this.add.circle(portal.x, portal.y, 44, 0x48cae4, 0.24);
       outer.setStrokeStyle(3, 0x90e0ef, 0.95);
@@ -365,7 +367,7 @@ export class WorldScene extends Phaser.Scene {
           fontFamily: 'Fredoka, sans-serif',
           fontSize: '14px',
           color: '#ffffff',
-          backgroundColor: 'rgba(20, 42, 74, 0.78)',
+          backgroundColor: 'rgba(20, 42, 74, 0.82)',
           padding: { x: 10, y: 4 },
           stroke: '#0b1e36',
           strokeThickness: 2,
@@ -377,13 +379,13 @@ export class WorldScene extends Phaser.Scene {
       this.mapStaticObjects.push(outer, inner, label);
     }
 
-    // 3. Place Interactive Cute Tamago NPCs
+    // 3. Place Interactive NPCs
     for (const npc of getNpcsOnMap(mapId)) {
       const container = this.add.container(npc.x, npc.y);
       container.setDepth(npc.y);
 
-      const shadow = this.add.ellipse(0, 4, 54, 22, 0x1a2e1a, 0.28);
-      const glow = this.add.circle(0, 2, 34, 0xffe066, 0.14);
+      const shadow = this.add.ellipse(0, 4, 54, 22, 0x1a2e1a, 0.3);
+      const glow = this.add.circle(0, 2, 34, npc.role === 'blacksmith' ? 0xff9f1c : 0xffe066, 0.16);
       glow.setScale(1, 0.52);
 
       const sprite = this.add.image(0, 6, npc.spriteKey);
@@ -410,10 +412,16 @@ export class WorldScene extends Phaser.Scene {
         })
         .setOrigin(0.5, 0);
 
+      const badgeIcon =
+        npc.role === 'quest' || npc.role === 'scout'
+          ? '!'
+          : npc.role === 'blacksmith'
+            ? '⚒️'
+            : '💬';
       const badge = this.add
-        .text(0, -104, npc.role === 'quest' ? '!' : '💬', {
+        .text(0, -104, badgeIcon, {
           fontFamily: 'Fredoka, sans-serif',
-          fontSize: npc.role === 'quest' ? '26px' : '18px',
+          fontSize: badgeIcon === '!' ? '26px' : '19px',
           color: '#ffd60a',
           stroke: '#5a2d00',
           strokeThickness: 4,
@@ -422,7 +430,6 @@ export class WorldScene extends Phaser.Scene {
 
       container.add([shadow, glow, sprite, titleText, subText, badge]);
 
-      // Make NPC clickable with hover highlight!
       sprite.setInteractive({ useHandCursor: true });
       sprite.on('pointerover', () => {
         sprite.setTint(0xfffbe0);
@@ -445,28 +452,41 @@ export class WorldScene extends Phaser.Scene {
 
     this.updateNpcQuestBadges();
 
-    // 4. Ambient Floating Petals / Sunlit Motes
-    const petalCount = map.theme === 'sakura' ? 38 : map.theme === 'town' ? 20 : 18;
-    for (let i = 0; i < petalCount; i++) {
-      const color =
-        map.theme === 'sakura' || (map.theme === 'town' && i % 2 === 0)
-          ? i % 3 === 0
-            ? 0xffb3c6
-            : 0xffd6e0
-          : 0xfff8b8;
+    // 4. Biome-Specific Ambient Particles
+    const count = map.theme === 'sakura' || map.theme === 'citadel' ? 36 : 24;
+    for (let i = 0; i < count; i++) {
+      let color = 0xfff8b8;
+      let vx = -14 - Math.random() * 18;
+      let vy = 14 + Math.random() * 20;
+      if (map.theme === 'sakura' || (map.theme === 'town' && i % 2 === 0)) {
+        color = i % 3 === 0 ? 0xffb3c6 : 0xffd6e0;
+      } else if (map.theme === 'cavern') {
+        color = i % 2 === 0 ? 0x72efdd : 0x90e0ef;
+        vx = (Math.random() - 0.5) * 10;
+        vy = -10 - Math.random() * 14; // floating cyan crystal dust rising!
+      } else if (map.theme === 'desert') {
+        color = i % 2 === 0 ? 0xffe5b4 : 0xffd166;
+        vx = 32 + Math.random() * 34; // warm desert breeze blowing east!
+        vy = 4 + Math.random() * 10;
+      } else if (map.theme === 'citadel') {
+        color = i % 2 === 0 ? 0xe879f9 : 0xfb7185;
+        vx = (Math.random() - 0.5) * 14;
+        vy = -18 - Math.random() * 22; // rising arcane embers!
+      }
+
       const gfx = this.add.ellipse(
         Math.random() * map.width,
         Math.random() * map.height,
-        map.theme === 'meadow' ? 5 : 8,
-        map.theme === 'meadow' ? 5 : 5,
+        map.theme === 'sakura' ? 8 : 5,
+        5,
         color,
         0.78,
       );
       gfx.setDepth(5000);
       this.petals.push({
         gfx,
-        vx: -14 - Math.random() * 18,
-        vy: 14 + Math.random() * 20,
+        vx,
+        vy,
         rotSpeed: (Math.random() - 0.5) * 3,
         phase: Math.random() * Math.PI * 2,
       });
@@ -476,10 +496,10 @@ export class WorldScene extends Phaser.Scene {
   private updateNpcQuestBadges(): void {
     if (!this.selfState) return;
     for (const item of this.npcContainers) {
-      if (item.npc.role !== 'quest') continue;
+      if (item.npc.role !== 'quest' && item.npc.role !== 'scout') continue;
       const quests = Object.values(this.selfState.quests);
       const hasTurnin = quests.some((q) => q.completed && !q.turnedIn);
-      if (hasTurnin) {
+      if (hasTurnin && item.npc.role === 'quest') {
         item.badge.setText('?');
         item.badge.setColor('#52ff9b');
       } else {
@@ -487,6 +507,42 @@ export class WorldScene extends Phaser.Scene {
         item.badge.setColor('#ffd60a');
       }
     }
+  }
+
+  public showBossTelegraph(tg: BossTelegraphEvent): void {
+    if (tg.mapId !== this.currentMapId) return;
+    const colNum = Phaser.Display.Color.HexStringToColor(tg.color || '#ff4d6d').color;
+
+    const outer = this.add.circle(tg.x, tg.y, tg.radius, 0xff2a55, 0.14).setDepth(8);
+    outer.setStrokeStyle(3.5, colNum, 0.95);
+    outer.setScale(1, 0.62);
+
+    const inner = this.add.circle(tg.x, tg.y, tg.radius, colNum, 0.34).setDepth(9);
+    inner.setScale(0.08, 0.05);
+
+    const warn = this.add
+      .text(tg.x, tg.y - 44, `⚠️ ${tg.label}`, {
+        fontFamily: 'Fredoka, sans-serif',
+        fontSize: '16px',
+        color: '#fff3b0',
+        stroke: '#590d22',
+        strokeThickness: 5,
+      })
+      .setOrigin(0.5)
+      .setDepth(4900);
+
+    this.tweens.add({
+      targets: inner,
+      scaleX: 1.0,
+      scaleY: 0.62,
+      duration: tg.windupMs,
+      ease: 'Linear',
+      onComplete: () => {
+        outer.destroy();
+        inner.destroy();
+        warn.destroy();
+      },
+    });
   }
 
   public applySnapshot(players: PublicPlayer[], monsters: MonsterInstance[]): void {
@@ -612,12 +668,13 @@ export class WorldScene extends Phaser.Scene {
     container.setDepth(m.y);
 
     const s = def.scale;
-    const shadow = this.add.ellipse(0, 4, 48 * s, 20 * s, 0x1a2e1a, 0.28);
+    const shadow = this.add.ellipse(0, 4, 48 * s, 20 * s, 0x121822, 0.3);
 
     let mvpRing: Phaser.GameObjects.Arc | undefined;
-    if (m.isMvp) {
-      mvpRing = this.add.circle(0, 2, 58, 0xffd700, 0.16);
-      mvpRing.setStrokeStyle(3.5, 0xffd700, 0.95);
+    if (m.isMvp || m.isMiniBoss) {
+      const rCol = m.isMvp ? 0xffd700 : 0x38bdf8;
+      mvpRing = this.add.circle(0, 2, m.isMvp ? 60 : 48, rCol, 0.16);
+      mvpRing.setStrokeStyle(3.5, rCol, 0.95);
       mvpRing.setScale(1, 0.54);
       container.add(mvpRing);
     }
@@ -627,11 +684,12 @@ export class WorldScene extends Phaser.Scene {
     sprite.setScale(0.68 * s);
     sprite.setFlipX(m.flipX);
 
-    const nameColor = m.isMvp ? '#ffe066' : def.aggroRange > 0 ? '#ffadad' : '#ffffff';
+    const elemIcon = ELEMENT_META[m.element]?.icon ?? '';
+    const nameColor = m.isMvp ? '#ffe066' : m.isMiniBoss ? '#7dd3fc' : def.aggroRange > 0 ? '#ffadad' : '#ffffff';
     const nameText = this.add
-      .text(0, 14, `${m.name} Lv.${m.level}`, {
+      .text(0, 14, `${elemIcon} ${m.name} Lv.${m.level}`, {
         fontFamily: 'Nunito, sans-serif',
-        fontSize: m.isMvp ? '13px' : '11.5px',
+        fontSize: m.isMvp || m.isMiniBoss ? '13px' : '11.5px',
         fontStyle: 'bold',
         color: nameColor,
         stroke: '#24141c',
@@ -639,23 +697,20 @@ export class WorldScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0);
 
-    const barW = m.isMvp ? 84 : 52;
+    const barW = m.isMvp ? 92 : m.isMiniBoss ? 72 : 52;
     const hpBg = this.add.rectangle(0, 31, barW, 6, 0x261218, 0.85);
     hpBg.setStrokeStyle(1, 0xffffff, 0.45);
     const hpFill = this.add
-      .rectangle(-barW / 2 + 1, 31, barW - 2, 4, m.isMvp ? 0xffbe0b : 0xff5964, 1)
+      .rectangle(-barW / 2 + 1, 31, barW - 2, 4, m.isMvp ? 0xffbe0b : m.isMiniBoss ? 0x38bdf8 : 0xff5964, 1)
       .setOrigin(0, 0.5);
 
     container.add([shadow, sprite, nameText, hpBg, hpFill]);
 
     sprite.setInteractive({ useHandCursor: true });
-    sprite.on('pointerover', () => {
-      sprite.setTint(0xffeedd);
-    });
-    sprite.on('pointerout', () => {
-      sprite.clearTint();
-    });
-    sprite.on('pointerdown', () => {
+    sprite.on('pointerover', () => sprite.setTint(0xffeedd));
+    sprite.on('pointerout', () => sprite.clearTint());
+    sprite.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.event.target !== this.game.canvas) return;
       this.selectedMonsterUid = m.uid;
       this.cb?.onTargetChanged?.(m);
       this.cb?.onAttackMonster(m.uid);
@@ -682,22 +737,36 @@ export class WorldScene extends Phaser.Scene {
     container.setDepth(loot.y - 2);
 
     const shadow = this.add.ellipse(0, 8, 28, 12, 0x1a2e1a, 0.28);
-    const glow = this.add.circle(0, -4, 16, Phaser.Display.Color.HexStringToColor(loot.color).color, 0.28);
-    const icon = this.add.text(0, -8, loot.icon, { fontSize: '22px' }).setOrigin(0.5);
+    const glow = this.add.circle(
+      0,
+      -4,
+      loot.isRareCard ? 24 : 16,
+      Phaser.Display.Color.HexStringToColor(loot.color).color,
+      loot.isRareCard ? 0.42 : 0.28,
+    );
+
+    const itemsToAdd: Phaser.GameObjects.GameObject[] = [shadow, glow];
+    if (loot.isRareCard) {
+      // Iconic Ragnarok Rare Card golden light beam!
+      const beam = this.add.rectangle(0, -110, 22, 220, 0xffdf4d, 0.36);
+      itemsToAdd.push(beam);
+    }
+
+    const icon = this.add.text(0, -8, loot.icon, { fontSize: loot.isRareCard ? '28px' : '22px' }).setOrigin(0.5);
     const label = this.add
-      .text(0, 11, loot.label, {
+      .text(0, 11, loot.isRareCard ? `★ ${loot.label} ★` : loot.label, {
         fontFamily: 'Nunito, sans-serif',
-        fontSize: '11px',
+        fontSize: loot.isRareCard ? '12px' : '11px',
         fontStyle: 'bold',
-        color: '#fff8d6',
-        backgroundColor: 'rgba(20, 24, 38, 0.72)',
-        padding: { x: 5, y: 1 },
+        color: loot.isRareCard ? '#ffd700' : '#fff8d6',
+        backgroundColor: loot.isRareCard ? 'rgba(64, 24, 92, 0.88)' : 'rgba(20, 24, 38, 0.72)',
+        padding: { x: 6, y: 2 },
       })
       .setOrigin(0.5, 0);
 
-    container.add([shadow, glow, icon, label]);
+    itemsToAdd.push(icon, label);
+    container.add(itemsToAdd);
 
-    // Bounce-drop arc on spawn!
     icon.setY(-36);
     this.tweens.add({
       targets: icon,
@@ -706,8 +775,9 @@ export class WorldScene extends Phaser.Scene {
       ease: 'Bounce.easeOut',
     });
 
-    const hitZone = this.add.zone(0, -4, 48, 44).setInteractive({ useHandCursor: true });
-    hitZone.on('pointerdown', () => {
+    const hitZone = this.add.zone(0, -4, 52, 48).setInteractive({ useHandCursor: true });
+    hitZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.event.target !== this.game.canvas) return;
       sound.coin();
       this.cb?.onPickupLoot(loot.uid);
     });
@@ -763,7 +833,6 @@ export class WorldScene extends Phaser.Scene {
     bg.lineStyle(2, 0x456282, 0.9);
     bg.fillRoundedRect(-bw / 2, -bh / 2, bw, bh, 10);
     bg.strokeRoundedRect(-bw / 2, -bh / 2, bw, bh, 10);
-    // Speech tail
     bg.fillTriangle(-5, bh / 2 - 1, 5, bh / 2 - 1, 0, bh / 2 + 7);
 
     bubble.add([bg, txt]);
@@ -775,15 +844,11 @@ export class WorldScene extends Phaser.Scene {
   public handleCombatEvent(ev: CombatEvent): void {
     const now = Date.now();
 
-    // Trigger attacker lunge animation
     if (ev.sourceId) {
       const attacker = this.playerVisuals.get(ev.sourceId);
-      if (attacker) {
-        attacker.lungeUntil = now + 180;
-      }
+      if (attacker) attacker.lungeUntil = now + 180;
     }
 
-    // Hurt flash on target
     if (ev.targetId && (ev.type === 'damage' || ev.type === 'crit')) {
       if (ev.isPlayerTarget) {
         const pv = this.playerVisuals.get(ev.targetId);
@@ -794,21 +859,45 @@ export class WorldScene extends Phaser.Scene {
       }
     }
 
-    // Sound effects (when near player)
     const isNearSelf =
       ev.sourceId === this.selfId ||
       ev.targetId === this.selfId ||
       ev.type === 'mvp' ||
+      ev.type === 'card_drop' ||
+      ev.type === 'boss_aoe' ||
       ev.type === 'levelup';
     if (isNearSelf) {
       if (ev.type === 'crit') sound.hit(true);
       else if (ev.type === 'damage') sound.hit(false);
       else if (ev.type === 'heal' || ev.type === 'buff') sound.heal();
-      else if (ev.type === 'skill') sound.magic();
-      else if (ev.type === 'levelup' || ev.type === 'jobup' || ev.type === 'mvp') sound.levelUp();
+      else if (ev.type === 'skill' || ev.type === 'boss_aoe') sound.magic();
+      else if (ev.type === 'levelup' || ev.type === 'jobup' || ev.type === 'mvp' || ev.type === 'card_drop') sound.levelUp();
     }
 
-    // Spawn VFX based on type
+    if (ev.type === 'boss_aoe') {
+      const r = ev.radius ?? 160;
+      const shock = this.add.circle(ev.x, ev.y, 26, 0xff4d6d, 0.38).setStrokeStyle(5, 0xffd166, 0.95).setDepth(4500);
+      shock.setScale(1, 0.62);
+      this.tweens.add({
+        targets: shock,
+        scaleX: r / 24,
+        scaleY: (r / 24) * 0.62,
+        alpha: 0,
+        duration: 460,
+        ease: 'Cubic.easeOut',
+        onComplete: () => shock.destroy(),
+      });
+      this.cameras.main.shake(220, 0.008);
+      this.spawnImpactBurst(ev.x, ev.y - 16, 0xffbe0b, 16);
+      return;
+    }
+
+    if (ev.type === 'card_drop') {
+      this.spawnLevelUpPillar(ev.x, ev.y, 0xffdf4d, 0.85);
+      this.spawnFloatingText(ev.x, ev.y - 84, ev.label || '🃏 CARD DROP!', '#ffd700', 20, true);
+      return;
+    }
+
     if (ev.type === 'levelup' || ev.type === 'jobup' || ev.type === 'mvp') {
       this.spawnLevelUpPillar(ev.x, ev.y, ev.type === 'mvp' ? 0xffd700 : ev.type === 'jobup' ? 0x72efdd : 0xffe066);
       this.spawnFloatingText(
@@ -848,25 +937,59 @@ export class WorldScene extends Phaser.Scene {
     }
 
     if (ev.type === 'damage' || ev.type === 'crit') {
-      if (ev.vfx) this.spawnHitSpark(ev.sourceId, ev.x, ev.y, ev.vfx);
-      const color = ev.isPlayerTarget ? '#ff595e' : ev.type === 'crit' ? '#ffdf4d' : '#ffffff';
-      const label = ev.type === 'crit' ? `${ev.amount}! CRIT` : `${ev.amount}`;
-      this.spawnFloatingText(ev.x, ev.y - 48, label, color, ev.type === 'crit' ? 21 : 16, ev.type === 'crit');
+      if (ev.vfx) this.spawnHitSpark(ev.sourceId, ev.x, ev.y, ev.vfx, ev.isPlayerTarget);
+      const color = ev.isPlayerTarget
+        ? '#ff595e'
+        : ev.type === 'crit'
+          ? '#ffdf4d'
+          : ev.elementNote === 'weakness'
+            ? '#72efdd'
+            : '#ffffff';
+      const suffix = ev.type === 'crit' ? '! CRIT' : ev.elementNote === 'weakness' ? ' WEAK!' : ev.elementNote === 'resist' ? ' (res)' : '';
+      this.spawnFloatingText(
+        ev.x,
+        ev.y - 48,
+        `${ev.amount}${suffix}`,
+        color,
+        ev.type === 'crit' || ev.elementNote === 'weakness' ? 20 : 16,
+        ev.type === 'crit' || ev.elementNote === 'weakness',
+      );
     }
   }
 
-  private spawnHitSpark(sourceId: string | undefined, tx: number, ty: number, vfx: NonNullable<CombatEvent['vfx']>): void {
-    const src = sourceId ? this.playerVisuals.get(sourceId) : undefined;
-    if ((vfx === 'arrow' || vfx === 'fire' || vfx === 'holy') && src) {
-      // Projectile streak from player to target!
-      const color = vfx === 'arrow' ? 0xc7f9cc : vfx === 'fire' ? 0xff7b00 : 0xffe066;
-      const proj = this.add.circle(src.container.x, src.container.y - 34, vfx === 'arrow' ? 5 : 9, color, 0.95);
-      proj.setDepth(4500);
+  private spawnHitSpark(
+    sourceId: string | undefined,
+    tx: number,
+    ty: number,
+    vfx: NonNullable<CombatEvent['vfx']>,
+    isPlayerTarget?: boolean,
+  ): void {
+    const srcPos = isPlayerTarget
+      ? sourceId
+        ? this.monsterVisuals.get(sourceId)?.container
+        : undefined
+      : sourceId
+        ? this.playerVisuals.get(sourceId)?.container
+        : undefined;
+
+    const projectileColors: Record<string, number> = {
+      arrow: 0xc7f9cc,
+      fire: 0xff7b00,
+      holy: 0xffe066,
+      thorn: 0x4ade80,
+      shadow: 0xc084fc,
+      sand: 0xfbbf24,
+      water: 0x38bdf8,
+    };
+
+    if (projectileColors[vfx] && srcPos) {
+      const color = projectileColors[vfx];
+      const proj = this.add.circle(srcPos.x, srcPos.y - 34, 7, color, 0.95).setDepth(4500);
       this.tweens.add({
         targets: proj,
         x: tx,
         y: ty - 28,
-        duration: 150,
+        duration: 160,
         ease: 'Linear',
         onComplete: () => {
           proj.destroy();
@@ -892,7 +1015,6 @@ export class WorldScene extends Phaser.Scene {
     const vfx = ev.vfx;
 
     if (vfx === 'fire') {
-      // Blazing ring + falling fireballs
       const ring = this.add.circle(x, y - 8, 22, 0xff595e, 0.25).setStrokeStyle(4, 0xff9f1c, 0.95).setDepth(4400);
       ring.setScale(1, 0.58);
       this.tweens.add({
@@ -919,7 +1041,6 @@ export class WorldScene extends Phaser.Scene {
         });
       }
     } else if (vfx === 'grand_cross' || vfx === 'holy') {
-      // Radiant golden Ragnarok cross beams!
       const barH = this.add.rectangle(x, y - 20, 210, 26, 0xffe066, 0.85).setDepth(4400);
       const barV = this.add.rectangle(x, y - 20, 26, 150, 0xffe066, 0.85).setDepth(4400);
       this.tweens.add({
@@ -1093,7 +1214,6 @@ export class WorldScene extends Phaser.Scene {
     const now = Date.now();
     const map = MAPS[this.currentMapId];
 
-    // 1. Handle WASD movement cleanly (only when no text input is focused)
     if (this.selfId && this.wasdKeys) {
       const activeTag = document.activeElement?.tagName;
       const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
@@ -1111,14 +1231,12 @@ export class WorldScene extends Phaser.Scene {
       }
     }
 
-    // 2. Animate Warp Portals
     for (let i = 0; i < this.portalRings.length; i++) {
       const r = this.portalRings[i];
       const pulse = 1 + Math.sin(time * 0.004 + i) * 0.1;
       r.setScale(pulse, pulse * 0.58);
     }
 
-    // 3. Animate NPCs gentle breathing & bobbing quest badge
     for (let i = 0; i < this.npcContainers.length; i++) {
       const item = this.npcContainers[i];
       const breath = Math.sin(time * 0.003 + i * 1.4) * 0.025;
@@ -1128,7 +1246,6 @@ export class WorldScene extends Phaser.Scene {
       item.badge.setY(-104 + Math.sin(time * 0.005 + i) * 5);
     }
 
-    // 4. Smooth interpolate & animate Players
     for (const pv of this.playerVisuals.values()) {
       const p = pv.data;
       const lerp = 1 - Math.exp(-16 * dt);
@@ -1141,27 +1258,27 @@ export class WorldScene extends Phaser.Scene {
       pv.lastX = pv.container.x;
       pv.lastY = pv.container.y;
 
-      // Update sprite texture for current job + direction
       const texKey = `char_${p.job}_${p.dir}`;
       if (pv.sprite.texture.key !== texKey && this.textures.exists(texKey)) {
         pv.sprite.setTexture(texKey);
       }
       pv.sprite.setFlipX(p.flipX);
 
-      // Name & HP bar
-      pv.nameText.setText(`${p.name} [Lv.${p.baseLv}]`);
+      const refTag = p.weaponRefine >= 5 ? ` +${p.weaponRefine}` : '';
+      pv.nameText.setText(`${p.name} [Lv.${p.baseLv}]${refTag}`);
       const hpRatio = Phaser.Math.Clamp(p.hp / Math.max(1, p.maxHp), 0, 1);
       pv.hpFill.setDisplaySize(52 * hpRatio, 4);
 
-      // Buff golden halo ring
       const hasBuff = Boolean(p.buffs?.blessingUntil && p.buffs.blessingUntil > now);
-      pv.auraRing.setVisible(hasBuff);
-      if (hasBuff) {
+      const highRefine = p.weaponRefine >= 5;
+      pv.auraRing.setVisible(hasBuff || highRefine);
+      if (hasBuff || highRefine) {
+        const ringCol = p.weaponRefine >= 7 || hasBuff ? 0xffe066 : 0x38bdf8;
+        pv.auraRing.setStrokeStyle(2.5, ringCol, 0.9);
         const s = 1 + Math.sin(time * 0.006) * 0.08;
         pv.auraRing.setScale(s, s * 0.54);
       }
 
-      // Magic Cast Circle & Cast Bar
       if (p.castingSkillId && p.castEndTime > now) {
         pv.castCircle.setVisible(true);
         pv.castCircle.clear();
@@ -1184,7 +1301,6 @@ export class WorldScene extends Phaser.Scene {
         pv.castBarFill.setVisible(false);
       }
 
-      // Alive squash-and-stretch pose!
       if (p.hp <= 0) {
         pv.sprite.setAngle(90);
         pv.sprite.setY(10);
@@ -1220,14 +1336,12 @@ export class WorldScene extends Phaser.Scene {
         }
       }
 
-      // Expire chat bubble
       if (pv.chatBubble && now >= pv.chatExpireAt) {
         pv.chatBubble.destroy();
         pv.chatBubble = null;
       }
     }
 
-    // 5. Smooth interpolate & animate Monsters
     let selectedVis: MonsterVisual | undefined;
     for (const mv of this.monsterVisuals.values()) {
       const m = mv.data;
@@ -1239,10 +1353,9 @@ export class WorldScene extends Phaser.Scene {
 
       mv.sprite.setFlipX(m.flipX);
       const hpRatio = Phaser.Math.Clamp(m.hp / Math.max(1, m.maxHp), 0, 1);
-      const barW = m.isMvp ? 82 : 50;
+      const barW = m.isMvp ? 90 : m.isMiniBoss ? 70 : 50;
       mv.hpFill.setDisplaySize(barW * hpRatio, 4);
 
-      // Cute monster bouncy idle / chase squash-and-stretch!
       const speedMult = m.state === 'chase' || m.state === 'attack' ? 11 : m.state === 'wander' ? 7 : 3.8;
       mv.bobPhase += dt * speedMult;
       const hop = Math.abs(Math.sin(mv.bobPhase));
@@ -1252,8 +1365,6 @@ export class WorldScene extends Phaser.Scene {
 
       if (mv.hurtUntil > now) {
         mv.sprite.setTint(0xff6b6b);
-      } else if (!mv.sprite.input?.enabled) {
-        mv.sprite.clearTint();
       } else if (mv.hurtUntil > 0 && mv.hurtUntil <= now) {
         mv.hurtUntil = 0;
         mv.sprite.clearTint();
@@ -1269,36 +1380,38 @@ export class WorldScene extends Phaser.Scene {
       }
     }
 
-    // Keep target reticle locked beneath selected monster
     if (this.targetReticle) {
       if (selectedVis) {
         this.targetReticle.setVisible(true);
         this.targetReticle.setPosition(selectedVis.container.x, selectedVis.container.y + 4);
-        const pulse = (selectedVis.data.isMvp ? 1.55 : 1.0) + Math.sin(time * 0.008) * 0.08;
+        const pulse = (selectedVis.data.isMvp ? 1.55 : selectedVis.data.isMiniBoss ? 1.3 : 1.0) + Math.sin(time * 0.008) * 0.08;
         this.targetReticle.setScale(pulse, pulse * 0.56);
       } else {
         this.targetReticle.setVisible(false);
       }
     }
 
-    // 6. Gently bob Ground Loots
     for (const lv of this.lootVisuals.values()) {
       lv.bobPhase += dt * 4;
-      const iconObj = lv.container.list[2] as Phaser.GameObjects.Text | undefined;
+      const iconObj = lv.container.list.find((o) => o instanceof Phaser.GameObjects.Text) as Phaser.GameObjects.Text | undefined;
       if (iconObj) {
         iconObj.setY(-8 + Math.sin(lv.bobPhase) * 3.5);
       }
     }
 
-    // 7. Drift Ambient Sakura Petals / Sunlit Motes
     for (const p of this.petals) {
       p.phase += dt * 2.2;
       p.gfx.x += (p.vx + Math.sin(p.phase) * 14) * dt;
       p.gfx.y += p.vy * dt;
       p.gfx.rotation += p.rotSpeed * dt;
       if (p.gfx.x < -20) p.gfx.x = map.width + 20;
+      if (p.gfx.x > map.width + 20) p.gfx.x = -20;
       if (p.gfx.y > map.height + 20) {
         p.gfx.y = -20;
+        p.gfx.x = Math.random() * map.width;
+      }
+      if (p.gfx.y < -20) {
+        p.gfx.y = map.height + 20;
         p.gfx.x = Math.random() * map.width;
       }
     }

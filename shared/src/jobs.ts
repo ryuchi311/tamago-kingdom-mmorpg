@@ -1,5 +1,39 @@
-import type { BaseStats, DerivedStats, EquipmentState, JobId, SkillDef } from './types';
+import type {
+  BaseStats,
+  DerivedStats,
+  ElementType,
+  EquipSlot,
+  EquipmentCardState,
+  EquipmentRefineState,
+  EquipmentState,
+  JobId,
+  SkillDef,
+} from './types';
 import { ITEMS } from './items';
+
+export const ELEMENT_META: Record<ElementType, { label: string; icon: string; color: string }> = {
+  neutral: { label: 'Neutral', icon: '⚪', color: '#cbd5e1' },
+  water: { label: 'Water', icon: '💧', color: '#38bdf8' },
+  earth: { label: 'Earth', icon: '🌿', color: '#4ade80' },
+  fire: { label: 'Fire', icon: '🔥', color: '#fb923c' },
+  wind: { label: 'Wind', icon: '⚡', color: '#facc15' },
+  holy: { label: 'Holy', icon: '✨', color: '#fef08a' },
+  shadow: { label: 'Shadow', icon: '🌑', color: '#c084fc' },
+};
+
+const ELEMENT_TABLE: Record<ElementType, Partial<Record<ElementType, number>>> = {
+  neutral: { shadow: 0.9 },
+  water: { fire: 1.5, water: 0.65, wind: 0.85 },
+  earth: { wind: 1.5, earth: 0.65, fire: 0.8 },
+  fire: { earth: 1.5, fire: 0.65, water: 0.75, shadow: 1.15 },
+  wind: { water: 1.5, wind: 0.65, earth: 0.75 },
+  holy: { shadow: 1.6, holy: 0.6 },
+  shadow: { holy: 1.35, shadow: 0.55 },
+};
+
+export function getElementMultiplier(attackEl: ElementType, defenderEl: ElementType): number {
+  return ELEMENT_TABLE[attackEl]?.[defenderEl] ?? 1.0;
+}
 
 export interface JobDef {
   id: JobId;
@@ -156,6 +190,7 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'first_aid',
     name: 'First Aid',
     job: 'novice',
+    element: 'holy',
     description: 'Patch yourself up for instant HP recovery.',
     spCost: 5,
     cooldownMs: 3000,
@@ -174,6 +209,7 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'bash',
     name: 'Bash',
     job: 'swordsman',
+    element: 'neutral',
     description: 'Heavy armored sword strike dealing 220% ATK physical damage.',
     spCost: 8,
     cooldownMs: 2200,
@@ -191,7 +227,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'magnum_break',
     name: 'Magnum Break',
     job: 'swordsman',
-    description: 'Fiery radial shockwave hitting all nearby monsters for 240% ATK.',
+    element: 'fire',
+    description: 'Fiery radial shockwave (Fire) hitting all nearby monsters for 240% ATK.',
     spCost: 16,
     cooldownMs: 5000,
     castTimeMs: 350,
@@ -208,6 +245,7 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'heal',
     name: 'Heal',
     job: 'acolyte',
+    element: 'holy',
     description: 'Channel sacred light to recover a large amount of HP based on INT & Base Lv.',
     spCost: 12,
     cooldownMs: 2200,
@@ -226,7 +264,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'holy_light',
     name: 'Holy Light',
     job: 'acolyte',
-    description: 'Smite an enemy from afar with radiant angelic light (230% MATK).',
+    element: 'holy',
+    description: 'Smite an enemy from afar with Holy damage (230% MATK — 1.6x vs Shadow!).',
     spCost: 12,
     cooldownMs: 2500,
     castTimeMs: 450,
@@ -243,7 +282,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'blessing',
     name: 'Blessing',
     job: 'acolyte',
-    description: 'Grants +8 STR/INT/DEX for 45 seconds with a golden halo.',
+    element: 'holy',
+    description: 'Grants +8 STR/INT/DEX & +10 AGI for 45 seconds with a golden halo.',
     spCost: 18,
     cooldownMs: 8000,
     castTimeMs: 0,
@@ -261,7 +301,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'double_strafe',
     name: 'Double Strafe',
     job: 'archer',
-    description: 'Fire twin precision arrows simultaneously for 240% ATK.',
+    element: 'wind',
+    description: 'Fire twin Wind-charged precision arrows for 240% ATK (1.5x vs Water!).',
     spCost: 10,
     cooldownMs: 2000,
     castTimeMs: 0,
@@ -278,7 +319,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'arrow_shower',
     name: 'Arrow Shower',
     job: 'archer',
-    description: 'Rain enchanted arrows around the target area for 210% ATK AoE.',
+    element: 'wind',
+    description: 'Rain Wind-enchanted arrows around the target area for 210% ATK AoE.',
     spCost: 16,
     cooldownMs: 4800,
     castTimeMs: 400,
@@ -295,7 +337,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'fire_bolt',
     name: 'Fire Bolt',
     job: 'mage',
-    description: 'Summon blazing bolts from the sky dealing 280% MATK damage.',
+    element: 'fire',
+    description: 'Summon blazing Fire bolts from the sky dealing 280% MATK (1.5x vs Earth!).',
     spCost: 14,
     cooldownMs: 2400,
     castTimeMs: 650,
@@ -312,7 +355,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'storm_gust',
     name: 'Arcane Nova',
     job: 'mage',
-    description: 'Unleash a dazzling crystal explosion hitting all foes near the target (250% MATK).',
+    element: 'water',
+    description: 'Unleash a frosty Water/Ice explosion hitting all foes near target (250% MATK — 1.5x vs Fire!).',
     spCost: 22,
     cooldownMs: 5500,
     castTimeMs: 800,
@@ -329,6 +373,7 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'mammonite',
     name: 'Mammonite',
     job: 'merchant',
+    element: 'neutral',
     description: 'Spend 35 Zeny to smash a foe with golden fury for 310% ATK!',
     spCost: 8,
     cooldownMs: 2200,
@@ -347,7 +392,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'cart_revolution',
     name: 'Cart Revolution',
     job: 'merchant',
-    description: 'Swing your loaded merchant pack to blast all nearby monsters (230% ATK).',
+    element: 'earth',
+    description: 'Swing your loaded merchant pack for heavy Earth AoE damage (230% ATK).',
     spCost: 14,
     cooldownMs: 4500,
     castTimeMs: 250,
@@ -364,6 +410,7 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'sonic_blow',
     name: 'Sonic Blow',
     job: 'thief',
+    element: 'shadow',
     description: 'Blindingly fast twin-dagger combo striking for 275% ATK with bonus Crit.',
     spCost: 12,
     cooldownMs: 2200,
@@ -381,7 +428,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'envenom',
     name: 'Venom Slash',
     job: 'thief',
-    description: 'Shadowy whirl around yourself dealing 220% ATK to nearby foes.',
+    element: 'earth',
+    description: 'Toxic shadow whirl around yourself dealing 220% ATK to nearby foes.',
     spCost: 14,
     cooldownMs: 4200,
     castTimeMs: 0,
@@ -398,7 +446,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'holy_cross',
     name: 'Holy Cross',
     job: 'crusader',
-    description: 'Carve a blazing twin cross of sacred light dealing 260% hybrid ATK+MATK.',
+    element: 'holy',
+    description: 'Carve a blazing twin cross of Holy light dealing 260% hybrid ATK+MATK (1.6x vs Shadow!).',
     spCost: 12,
     cooldownMs: 2400,
     castTimeMs: 250,
@@ -415,7 +464,8 @@ export const SKILLS: Record<string, SkillDef> = {
     id: 'grand_cross',
     name: 'Grand Cross',
     job: 'crusader',
-    description: 'Call down a massive golden Paladin cross around you (290% hybrid AoE)!',
+    element: 'holy',
+    description: 'Call down a massive golden Paladin Holy cross around you (290% hybrid AoE)!',
     spCost: 24,
     cooldownMs: 5500,
     castTimeMs: 700,
@@ -446,6 +496,20 @@ export function getStatUpgradeCost(currentValue: number): number {
   return Math.max(2, Math.floor((currentValue - 1) / 10) + 2);
 }
 
+export const EMPTY_REFINES: EquipmentRefineState = {
+  weapon: 0,
+  armor: 0,
+  headgear: 0,
+  accessory: 0,
+};
+
+export const EMPTY_CARDS: EquipmentCardState = {
+  weapon: null,
+  armor: null,
+  headgear: null,
+  accessory: null,
+};
+
 export function computeDerivedStats(
   jobId: JobId,
   baseLv: number,
@@ -453,23 +517,67 @@ export function computeDerivedStats(
   equipment: EquipmentState,
   buffs?: { blessingUntil?: number; agiUpUntil?: number },
   now = Date.now(),
+  refines: EquipmentRefineState = EMPTY_REFINES,
+  cards: EquipmentCardState = EMPTY_CARDS,
 ): DerivedStats {
   const job = JOBS[jobId];
   const bonus: BaseStats = { str: 0, agi: 0, vit: 0, int: 0, dex: 0, luk: 0 };
   let eqAtk = 0;
   let eqMatk = 0;
   let eqDef = 0;
+  let bonusHp = 0;
+  let bonusSp = 0;
+  let bonusCrit = 0;
+  let bonusFlee = 0;
+  let bossDmgPct = 0;
 
-  for (const itemId of Object.values(equipment)) {
+  const slots: EquipSlot[] = ['weapon', 'armor', 'headgear', 'accessory'];
+  for (const slot of slots) {
+    const itemId = equipment[slot];
     if (!itemId) continue;
     const item = ITEMS[itemId];
     if (!item) continue;
+
     eqAtk += item.atkBonus ?? 0;
     eqMatk += item.matkBonus ?? 0;
     eqDef += item.defBonus ?? 0;
     if (item.statBonuses) {
       for (const [k, v] of Object.entries(item.statBonuses)) {
         bonus[k as keyof BaseStats] += v ?? 0;
+      }
+    }
+
+    // Refine bonuses (+1..+10) with classic RO over-upgrade milestone spikes!
+    const refLv = Math.max(0, Math.min(10, refines?.[slot] ?? 0));
+    if (refLv > 0) {
+      const overBonus = refLv >= 9 ? 14 : refLv >= 7 ? 8 : refLv >= 5 ? 4 : 0;
+      if (slot === 'weapon') {
+        eqAtk += refLv * 4 + overBonus;
+        eqMatk += refLv * 4 + overBonus;
+      } else {
+        eqDef += refLv * 2 + Math.floor(overBonus / 2);
+        bonusHp += refLv * 28 + overBonus * 8;
+      }
+    }
+
+    // Slotted Monster Card bonuses
+    const cardId = cards?.[slot];
+    if (cardId) {
+      const card = ITEMS[cardId]?.cardEffect;
+      if (card) {
+        eqAtk += card.atkBonus ?? 0;
+        eqMatk += card.matkBonus ?? 0;
+        eqDef += card.defBonus ?? 0;
+        bonusHp += card.hpBonus ?? 0;
+        bonusSp += card.spBonus ?? 0;
+        bonusCrit += card.critBonus ?? 0;
+        bonusFlee += card.fleeBonus ?? 0;
+        bossDmgPct += card.bossDmgPct ?? 0;
+        if (card.statBonuses) {
+          for (const [k, v] of Object.entries(card.statBonuses)) {
+            bonus[k as keyof BaseStats] += v ?? 0;
+          }
+        }
       }
     }
   }
@@ -493,17 +601,17 @@ export function computeDerivedStats(
   const isRanged = jobId === 'archer';
   const primaryPhys = isRanged ? dex : str;
 
-  const maxHp = Math.floor((95 + baseLv * 24 + vit * 14) * job.hpFactor);
-  const maxSp = Math.floor((35 + baseLv * 8 + intStat * 7) * job.spFactor);
-  const atk = Math.floor(job.atkBonus + primaryPhys * 2.4 + Math.floor(primaryPhys / 10) * 6 + dex * 0.4 + eqAtk);
-  const matk = Math.floor(job.matkBonus + intStat * 2.8 + Math.floor(intStat / 8) * 7 + eqMatk);
-  const def = Math.floor(vit * 0.9 + eqDef);
-  const mdef = Math.floor(intStat * 0.8 + vit * 0.3);
-  const hit = Math.floor(100 + baseLv + dex * 1.5);
-  const flee = Math.floor(12 + baseLv + agi * 1.6);
-  const crit = Math.min(75, Math.floor(5 + luk * 0.8 + (jobId === 'thief' ? 12 : 0)));
-  const attackCooldownMs = Math.max(360, Math.floor(1020 - agi * 11 - dex * 3 - (jobId === 'thief' ? 110 : 0)));
-  const moveSpeed = Math.min(275, Math.floor(178 + agi * 1.15 + (buffs?.agiUpUntil && buffs.agiUpUntil > now ? 30 : 0)));
+  const maxHp = Math.floor((95 + baseLv * 26 + vit * 15) * job.hpFactor) + bonusHp;
+  const maxSp = Math.floor((35 + baseLv * 9 + intStat * 7.5) * job.spFactor) + bonusSp;
+  const atk = Math.floor(job.atkBonus + primaryPhys * 2.5 + Math.floor(primaryPhys / 10) * 7 + dex * 0.45 + eqAtk);
+  const matk = Math.floor(job.matkBonus + intStat * 2.9 + Math.floor(intStat / 8) * 8 + eqMatk);
+  const def = Math.floor(vit * 0.95 + eqDef);
+  const mdef = Math.floor(intStat * 0.85 + vit * 0.35);
+  const hit = Math.floor(100 + baseLv * 1.4 + dex * 1.6);
+  const flee = Math.floor(12 + baseLv * 1.2 + agi * 1.65 + bonusFlee);
+  const crit = Math.min(85, Math.floor(5 + luk * 0.85 + (jobId === 'thief' ? 12 : 0) + bonusCrit));
+  const attackCooldownMs = Math.max(340, Math.floor(1020 - agi * 11 - dex * 3 - (jobId === 'thief' ? 110 : 0)));
+  const moveSpeed = Math.min(285, Math.floor(178 + agi * 1.15 + (buffs?.agiUpUntil && buffs.agiUpUntil > now ? 30 : 0)));
 
   return {
     maxHp,
@@ -517,5 +625,6 @@ export function computeDerivedStats(
     crit,
     attackCooldownMs,
     moveSpeed,
+    bossDmgPct,
   };
 }
