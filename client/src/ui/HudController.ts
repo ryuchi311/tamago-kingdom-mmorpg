@@ -67,11 +67,13 @@ export class HudController {
   private minimapBadgeEl: HTMLElement;
   private minimapCanvas: HTMLCanvasElement;
   private questTrackerEl: HTMLElement;
+  private chatBoxEl: HTMLElement;
   private chatLogEl: HTMLElement;
   private chatInputEl: HTMLInputElement;
   private hotbarEl: HTMLElement;
   private windowHostEl: HTMLElement;
   private respawnHostEl: HTMLElement;
+  private mobileChatOpen = false;
 
   constructor(
     root: HTMLElement,
@@ -127,6 +129,7 @@ export class HudController {
     // Bottom-left Chat
     const chatBox = document.createElement('div');
     chatBox.className = 'chat-box';
+    this.chatBoxEl = chatBox;
     this.chatLogEl = document.createElement('div');
     this.chatLogEl.className = 'chat-log';
     const chatForm = document.createElement('form');
@@ -164,12 +167,148 @@ export class HudController {
     this.windowHostEl = document.createElement('div');
     this.respawnHostEl = document.createElement('div');
 
-    this.hudWrap.append(this.basicEl, this.targetEl, topRight, chatBox, hotbarWrap, this.windowHostEl, this.respawnHostEl);
+    // Mobile Virtual Thumbstick & Action Buttons (auto-shown on touch/small screens)
+    const mobileControls = this.createMobileControls();
+
+    this.hudWrap.append(
+      this.basicEl,
+      this.targetEl,
+      topRight,
+      chatBox,
+      hotbarWrap,
+      mobileControls,
+      this.windowHostEl,
+      this.respawnHostEl,
+    );
     this.root.append(this.loginEl, this.hudWrap);
 
     this.renderLoginScreen();
     this.bindGlobalHotkeys();
     this.startMinimapLoop();
+  }
+
+  private createMobileControls(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'mobile-controls';
+
+    // Left Virtual Thumbstick
+    const joy = document.createElement('div');
+    joy.className = 'mobile-joystick';
+    const knob = document.createElement('div');
+    knob.className = 'mobile-joystick-knob';
+    joy.appendChild(knob);
+
+    let activePointerId: number | null = null;
+    const maxRadius = 36;
+    let lastEmit = 0;
+
+    const updateStick = (clientX: number, clientY: number) => {
+      const rect = joy.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const d = Math.hypot(dx, dy);
+      if (d > maxRadius) {
+        dx = (dx / d) * maxRadius;
+        dy = (dy / d) * maxRadius;
+      }
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+
+      const now = performance.now();
+      if (now - lastEmit > 55) {
+        lastEmit = now;
+        if (d < 8) {
+          this.net.moveDir(0, 0);
+        } else {
+          this.net.moveDir(dx / maxRadius, dy / maxRadius);
+        }
+      }
+    };
+
+    const resetStick = () => {
+      activePointerId = null;
+      knob.style.transform = 'translate(0px, 0px)';
+      this.net.moveDir(0, 0);
+    };
+
+    joy.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      activePointerId = e.pointerId;
+      joy.setPointerCapture(e.pointerId);
+      updateStick(e.clientX, e.clientY);
+    });
+    joy.addEventListener('pointermove', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      e.preventDefault();
+      updateStick(e.clientX, e.clientY);
+    });
+    joy.addEventListener('pointerup', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      resetStick();
+    });
+    joy.addEventListener('pointercancel', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      resetStick();
+    });
+
+    // Right Thumb Action Cluster (Attack Nearest, Loot, Chat toggle)
+    const pad = document.createElement('div');
+    pad.className = 'mobile-action-pad';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'mobile-action-row';
+
+    const chatBtn = document.createElement('button');
+    chatBtn.type = 'button';
+    chatBtn.className = 'mobile-act-btn mobile-chat-toggle';
+    chatBtn.innerHTML = '<span style="font-size:18px;">💬</span><span>Chat</span>';
+    chatBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sound.click();
+      this.mobileChatOpen = !this.mobileChatOpen;
+      this.chatBoxEl.classList.toggle('mobile-open', this.mobileChatOpen);
+    });
+
+    const lootBtn = document.createElement('button');
+    lootBtn.type = 'button';
+    lootBtn.className = 'mobile-act-btn loot';
+    lootBtn.innerHTML = '<span style="font-size:18px;">🪙</span><span>Loot</span>';
+    lootBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.scene.pickupNearestLoot();
+    });
+
+    topRow.append(chatBtn, lootBtn);
+
+    const bottomRow = document.createElement('div');
+    bottomRow.className = 'mobile-action-row';
+
+    const skill1Btn = document.createElement('button');
+    skill1Btn.type = 'button';
+    skill1Btn.className = 'mobile-act-btn';
+    skill1Btn.innerHTML = '<span style="font-size:18px;">✨</span><span>Skill</span>';
+    skill1Btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.activateHotbarSlot(0);
+    });
+
+    const atkBtn = document.createElement('button');
+    atkBtn.type = 'button';
+    atkBtn.className = 'mobile-act-btn atk';
+    atkBtn.innerHTML = '<span style="font-size:22px;">⚔️</span><span>ATK</span>';
+    atkBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sound.click();
+      this.scene.attackNearestMonster();
+    });
+
+    bottomRow.append(skill1Btn, atkBtn);
+    pad.append(topRow, bottomRow);
+
+    wrap.append(joy, pad);
+    return wrap;
   }
 
   private bindGlobalHotkeys(): void {

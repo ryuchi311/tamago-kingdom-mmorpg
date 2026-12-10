@@ -277,7 +277,7 @@ export class WorldScene extends Phaser.Scene {
     const selfVis = this.playerVisuals.get(this.selfId);
     if (!selfVis) return false;
     let bestUid: string | null = null;
-    let bestD = 175;
+    let bestD = 195;
     for (const lv of this.lootVisuals.values()) {
       const d = Phaser.Math.Distance.Between(selfVis.container.x, selfVis.container.y, lv.container.x, lv.container.y);
       if (d < bestD) {
@@ -288,6 +288,28 @@ export class WorldScene extends Phaser.Scene {
     if (bestUid) {
       this.cb?.onPickupLoot(bestUid);
       sound.coin();
+      return true;
+    }
+    return false;
+  }
+
+  public attackNearestMonster(): boolean {
+    if (!this.selfId) return false;
+    const selfVis = this.playerVisuals.get(this.selfId);
+    if (!selfVis) return false;
+    let best: MonsterVisual | null = null;
+    let bestD = 420;
+    for (const mv of this.monsterVisuals.values()) {
+      const d = Phaser.Math.Distance.Between(selfVis.container.x, selfVis.container.y, mv.container.x, mv.container.y);
+      if (d < bestD) {
+        bestD = d;
+        best = mv;
+      }
+    }
+    if (best) {
+      this.selectedMonsterUid = best.uid;
+      this.cb?.onTargetChanged?.(best.data);
+      this.cb?.onAttackMonster(best.uid);
       return true;
     }
     return false;

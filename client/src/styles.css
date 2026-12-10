@@ -31,6 +31,7 @@ body {
   position: fixed;
   inset: 0;
   z-index: 1;
+  touch-action: none;
 }
 
 #ui-root {
@@ -38,6 +39,7 @@ body {
   inset: 0;
   z-index: 10;
   pointer-events: none;
+  touch-action: manipulation;
 }
 
 .pointer-on {
@@ -1134,4 +1136,249 @@ h1, h2, h3, .font-display {
   background: #d3f9d8;
   color: #2b8a3e;
 }
+
+/* ==================== MOBILE VIRTUAL CONTROLS & RESPONSIVE HUD ==================== */
+.mobile-controls {
+  display: none;
+}
+
+body.mobile-mode .mobile-controls {
+  display: block;
+}
+
+.mobile-joystick {
+  position: fixed;
+  left: 18px;
+  bottom: 84px;
+  width: 118px;
+  height: 118px;
+  border-radius: 50%;
+  background: rgba(25, 36, 58, 0.42);
+  border: 3px solid rgba(255, 240, 200, 0.72);
+  backdrop-filter: blur(3px);
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 18;
+}
+
+.mobile-joystick-knob {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fff9db, #ffd166);
+  border: 3px solid #6b4928;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  transform: translate(0px, 0px);
+  pointer-events: none;
+}
+
+.mobile-action-pad {
+  position: fixed;
+  right: 16px;
+  bottom: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.mobile-action-row {
+  display: flex;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.mobile-act-btn {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  border: 3px solid #5c4328;
+  background: linear-gradient(180deg, #fffdf7 0%, #f5dfa8 100%);
+  color: #3a2716;
+  font-family: 'Fredoka', sans-serif;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 5px 14px rgba(15, 24, 42, 0.35);
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.mobile-act-btn.atk {
+  width: 68px;
+  height: 68px;
+  background: linear-gradient(180deg, #ff758f 0%, #e63946 100%);
+  border-color: #780000;
+  color: #fff;
+  font-size: 13px;
+}
+
+.mobile-act-btn.loot {
+  background: linear-gradient(180deg, #ffe066 0%, #f59f00 100%);
+  border-color: #8c5200;
+  color: #3a2200;
+}
+
+.mobile-act-btn:active {
+  transform: scale(0.92);
+}
+
+.mobile-chat-toggle {
+  display: none;
+}
+
+@media (max-width: 900px), (pointer: coarse) {
+  .mobile-controls {
+    display: block;
+  }
+
+  .hud-basic {
+    top: 8px;
+    left: 8px;
+    width: min(232px, 56vw);
+    padding: 7px 8px;
+    border-radius: 13px;
+  }
+
+  .hud-avatar {
+    width: 42px;
+    height: 42px;
+  }
+
+  .hud-avatar img {
+    width: 38px;
+    height: 38px;
+  }
+
+  .hud-char-name {
+    font-size: 13.5px;
+  }
+
+  .hud-job-row {
+    font-size: 10px;
+  }
+
+  .bar-track {
+    height: 12px;
+  }
+
+  .bar-val {
+    font-size: 9px;
+  }
+
+  .hud-pill-btn {
+    font-size: 10px;
+    padding: 3px 2px;
+  }
+
+  .top-right-col {
+    top: 8px;
+    right: 8px;
+    width: 132px;
+    gap: 6px;
+  }
+
+  .minimap-box {
+    padding: 5px;
+  }
+
+  .minimap-title {
+    font-size: 11px;
+  }
+
+  .minimap-canvas {
+    height: 78px;
+  }
+
+  .quest-tracker {
+    display: none;
+  }
+
+  .target-bar {
+    top: auto;
+    bottom: 158px;
+    min-width: 210px;
+    padding: 6px 10px;
+  }
+
+  .target-bar img {
+    width: 34px;
+    height: 34px;
+  }
+
+  .hotbar-wrap {
+    bottom: 8px;
+    width: 96vw;
+  }
+
+  .hotbar {
+    max-width: 96vw;
+    overflow-x: auto;
+    padding: 5px 6px;
+    gap: 4px;
+  }
+
+  .hotbar-slot {
+    width: 46px;
+    height: 46px;
+    flex-shrink: 0;
+  }
+
+  .controls-hint {
+    display: none;
+  }
+
+  .chat-box {
+    display: none;
+    bottom: 72px;
+    left: 8px;
+    width: min(300px, 88vw);
+    z-index: 25;
+  }
+
+  .chat-box.mobile-open {
+    display: block;
+  }
+
+  .mobile-chat-toggle {
+    display: flex;
+  }
+
+  .ro-window,
+  .ro-window.wide {
+    width: 95vw;
+    max-height: 86vh;
+  }
+
+  .ro-win-body {
+    padding: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .login-card {
+    padding: 14px;
+  }
+
+  .job-picker-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+
+  .job-tile img {
+    width: 44px;
+    height: 44px;
+  }
+
+  .job-tile-label {
+    font-size: 10px;
+  }
+}
+
 
