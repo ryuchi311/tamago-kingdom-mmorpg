@@ -1,0 +1,134 @@
+import { io, type Socket } from 'socket.io-client';
+import type {
+  ChatMessage,
+  CombatEvent,
+  GroundLoot,
+  JobId,
+  MapId,
+  MonsterInstance,
+  PlayerState,
+  PublicPlayer,
+  StatKey,
+} from '@tamago/shared';
+
+export interface WorldInitPayload {
+  self: PlayerState;
+  players: PublicPlayer[];
+  monsters: MonsterInstance[];
+  loots: GroundLoot[];
+}
+
+export interface WorldSnapshotPayload {
+  players: PublicPlayer[];
+  monsters: MonsterInstance[];
+}
+
+export interface NetworkHandlers {
+  onConnect?: () => void;
+  onDisconnect?: () => void;
+  onWorldInit?: (data: WorldInitPayload) => void;
+  onMapChanged?: (data: WorldInitPayload) => void;
+  onSnapshot?: (data: WorldSnapshotPayload) => void;
+  onSelfUpdate?: (self: PlayerState) => void;
+  onPlayerLeft?: (id: string) => void;
+  onLootSpawn?: (loot: GroundLoot) => void;
+  onLootRemove?: (uid: string) => void;
+  onCombatEvent?: (event: CombatEvent) => void;
+  onChatMessage?: (msg: ChatMessage) => void;
+}
+
+export class GameNetwork {
+  private socket: Socket;
+
+  constructor(private handlers: NetworkHandlers) {
+    // Connects cleanly via Vite proxy on dev port 5173 or direct backend URL
+    const url = window.location.origin;
+    this.socket = io(url, {
+      transports: ['websocket', 'polling'],
+    });
+
+    this.socket.on('connect', () => this.handlers.onConnect?.());
+    this.socket.on('disconnect', () => this.handlers.onDisconnect?.());
+    this.socket.on('world:init', (d: WorldInitPayload) => this.handlers.onWorldInit?.(d));
+    this.socket.on('world:map_changed', (d: WorldInitPayload) => this.handlers.onMapChanged?.(d));
+    this.socket.on('world:snapshot', (d: WorldSnapshotPayload) => this.handlers.onSnapshot?.(d));
+    this.socket.on('player:self', (s: PlayerState) => this.handlers.onSelfUpdate?.(s));
+    this.socket.on('player:left', (d: { id: string }) => this.handlers.onPlayerLeft?.(d.id));
+    this.socket.on('loot:spawn', (l: GroundLoot) => this.handlers.onLootSpawn?.(l));
+    this.socket.on('loot:remove', (d: { uid: string }) => this.handlers.onLootRemove?.(d.uid));
+    this.socket.on('combat:event', (e: CombatEvent) => this.handlers.onCombatEvent?.(e));
+    this.socket.on('chat:message', (m: ChatMessage) => this.handlers.onChatMessage?.(m));
+  }
+
+  public join(name: string, starterJob: JobId): void {
+    this.socket.emit('player:join', { name, starterJob });
+  }
+
+  public moveTo(x: number, y: number): void {
+    this.socket.emit('player:move_to', { x, y });
+  }
+
+  public moveDir(dx: number, dy: number): void {
+    this.socket.emit('player:move_dir', { dx, dy });
+  }
+
+  public toggleSit(): void {
+    this.socket.emit('player:sit');
+  }
+
+  public attack(monsterUid: string): void {
+    this.socket.emit('player:attack', { monsterUid });
+  }
+
+  public castSkill(skillId: string, targetUid?: string | null): void {
+    this.socket.emit('player:skill', { skillId, targetUid: targetUid ?? null });
+  }
+
+  public pickup(lootUid: string): void {
+    this.socket.emit('player:pickup', { lootUid });
+  }
+
+  public statUp(stat: StatKey): void {
+    this.socket.emit('player:stat_up', { stat });
+  }
+
+  public useItem(itemId: string): void {
+    this.socket.emit('player:use_item', { itemId });
+  }
+
+  public unequip(slot: 'weapon' | 'armor' | 'headgear' | 'accessory'): void {
+    this.socket.emit('player:unequip', { slot });
+  }
+
+  public setHotbar(index: number, value: string | null): void {
+    this.socket.emit('player:set_hotbar', { index, value });
+  }
+
+  public npcAction(payload: {
+    action:
+      | 'kafra_heal'
+      | 'kafra_save'
+      | 'kafra_warp'
+      | 'job_change'
+      | 'shop_buy'
+      | 'shop_sell'
+      | 'shop_sell_junk'
+      | 'quest_accept'
+      | 'quest_turnin';
+    targetMapId?: MapId;
+    jobId?: JobId;
+    itemId?: string;
+    quantity?: number;
+    questId?: string;
+  }): void {
+    this.socket.emit('player:npc_action', payload);
+  }
+
+  public respawn(): void {
+    this.socket.emit('player:respawn');
+  }
+
+  public sendChat(text: string, channel: 'local' | 'world' = 'world'): void {
+    this.socket.emit('chat:send', { text, channel });
+  }
+}

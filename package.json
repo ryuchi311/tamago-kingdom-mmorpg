@@ -1,0 +1,16 @@
+{
+  "name": "tamago-kingdom-mmorpg",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tamago Kingdom Online - A cute Ragnarok-inspired 2D MMORPG",
+  "scripts": {
+    "dev": "concurrently -n SERVER,CLIENT -c cyan,yellow \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "typecheck": "npm --prefix shared run typecheck && npm --prefix server run typecheck && npm --prefix client run typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
