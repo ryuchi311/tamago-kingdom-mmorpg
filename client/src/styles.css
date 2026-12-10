@@ -1313,26 +1313,50 @@ body.mobile-mode .mobile-controls {
     display: block;
   }
 
+  .mobile-joystick {
+    left: max(12px, env(safe-area-inset-left));
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    width: 108px;
+    height: 108px;
+  }
+
+  .mobile-action-pad {
+    right: max(12px, env(safe-area-inset-right));
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .mobile-act-btn {
+    width: 52px;
+    height: 52px;
+    font-size: 11px;
+  }
+
+  .mobile-act-btn.atk {
+    width: 62px;
+    height: 62px;
+  }
+
   .hud-basic {
-    top: 8px;
-    left: 8px;
-    width: min(232px, 56vw);
-    padding: 7px 8px;
+    top: max(6px, env(safe-area-inset-top));
+    left: max(6px, env(safe-area-inset-left));
+    width: min(236px, 58vw);
+    padding: 6px 7px;
     border-radius: 13px;
   }
 
   .hud-avatar {
-    width: 42px;
-    height: 42px;
+    width: 40px;
+    height: 40px;
   }
 
   .hud-avatar img {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
 
   .hud-char-name {
-    font-size: 13.5px;
+    font-size: 13px;
   }
 
   .hud-job-row {
@@ -1347,15 +1371,26 @@ body.mobile-mode .mobile-controls {
     font-size: 9px;
   }
 
+  .hud-menu-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    margin-top: 6px;
+  }
+
   .hud-pill-btn {
     font-size: 10px;
-    padding: 3px 2px;
+    padding: 4px 2px;
+  }
+
+  .hud-pill-btn[data-act="mute"] {
+    flex: auto;
   }
 
   .top-right-col {
-    top: 8px;
-    right: 8px;
-    width: 132px;
+    top: max(6px, env(safe-area-inset-top));
+    right: max(6px, env(safe-area-inset-right));
+    width: min(132px, 36vw);
     gap: 6px;
   }
 
@@ -1363,22 +1398,41 @@ body.mobile-mode .mobile-controls {
     padding: 5px;
   }
 
+  .minimap-box .hud-pill-btn {
+    white-space: normal;
+    line-height: 1.15;
+    font-size: 9.5px;
+    padding: 4px 3px;
+  }
+
   .minimap-title {
-    font-size: 11px;
+    font-size: 10.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .minimap-canvas {
-    height: 78px;
+    height: 74px;
   }
 
   .quest-tracker {
     display: none;
   }
 
+  .tower-banner {
+    top: calc(156px + env(safe-area-inset-top));
+    width: min(340px, 92vw);
+    padding: 6px 10px;
+    gap: 8px;
+    justify-content: space-between;
+  }
+
   .target-bar {
-    top: auto;
-    bottom: 158px;
+    top: calc(156px + env(safe-area-inset-top));
+    bottom: auto;
     min-width: 210px;
+    max-width: 88vw;
     padding: 6px 10px;
   }
 
@@ -1388,7 +1442,7 @@ body.mobile-mode .mobile-controls {
   }
 
   .hotbar-wrap {
-    bottom: 8px;
+    bottom: calc(6px + env(safe-area-inset-bottom));
     width: 96vw;
   }
 
@@ -1411,7 +1465,7 @@ body.mobile-mode .mobile-controls {
 
   .chat-box {
     display: none;
-    bottom: 72px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
     left: 8px;
     width: min(300px, 88vw);
     z-index: 25;
@@ -1436,8 +1490,18 @@ body.mobile-mode .mobile-controls {
     -webkit-overflow-scrolling: touch;
   }
 
+  .world-map-grid {
+    grid-template-columns: 1fr;
+  }
+
   .login-card {
     padding: 14px;
+  }
+
+  .login-form-row .ro-input {
+    min-width: 0;
+    font-size: 14px;
+    padding: 10px 12px;
   }
 
   .job-picker-grid {
