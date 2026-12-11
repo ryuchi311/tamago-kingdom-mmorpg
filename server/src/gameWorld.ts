@@ -177,7 +177,7 @@ export class GameWorld {
   public start(): void {
     if (this.tickHandle) return;
     this.lastTickTime = Date.now();
-    this.tickHandle = setInterval(() => this.tick(), 50);
+    this.tickHandle = setInterval(() => this.tick(), 33);
   }
 
   public stop(): void {
@@ -498,6 +498,37 @@ export class GameWorld {
     rp.state.sitting = false;
     rp.moveInput = null;
     rp.targetMonsterUid = monsterUid;
+
+    // Trigger immediate first attack if already in range & off cooldown (0ms wait!)
+    const now = Date.now();
+    const s = rp.state;
+    const range = JOBS[s.job].attackRange;
+    if (dist(s.x, s.y, m.x, m.y) <= range && now - rp.lastAttackTime >= s.derived.attackCooldownMs) {
+      rp.lastAttackTime = now;
+      s.targetX = s.x;
+      s.targetY = s.y;
+      const facing = directionFromDelta(m.x - s.x, m.y - s.y);
+      s.dir = facing.dir;
+      s.flipX = facing.flipX;
+      const isCaster = s.job === 'mage' || s.job === 'acolyte';
+      const autoEl: ElementType =
+        s.job === 'acolyte' || s.job === 'crusader' ? 'holy' : s.job === 'mage' ? 'fire' : 'neutral';
+      const vfx =
+        s.job === 'archer' ? 'arrow' : s.job === 'mage' ? 'fire' : s.job === 'acolyte' ? 'holy' : 'slash';
+      const isDouble = Math.random() * 100 < (s.derived.doubleAttackChance ?? 0);
+      this.applyPlayerDamageToMonster(rp, m, isDouble ? 1.75 : 1.0, isCaster, autoEl, vfx);
+      if (isDouble) {
+        this.emitCombatEvent({
+          type: 'skill',
+          mapId: s.mapId,
+          sourceId: s.id,
+          x: m.x,
+          y: m.y,
+          label: '⚡ DOUBLE!',
+          vfx: 'slash',
+        });
+      }
+    }
   }
 
   public handleCastSkill(socketId: string, skillId: string, targetUid: string | null): void {

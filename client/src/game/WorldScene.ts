@@ -114,6 +114,8 @@ export class WorldScene extends Phaser.Scene {
   private petals: PetalParticle[] = [];
   private wasdKeys: { w: Phaser.Input.Keyboard.Key; a: Phaser.Input.Keyboard.Key; s: Phaser.Input.Keyboard.Key; d: Phaser.Input.Keyboard.Key } | null = null;
   private lastWasd = { dx: 0, dy: 0 };
+  private predictedTarget: { x: number; y: number } | null = null;
+  private predictedDir: { dx: number; dy: number } | null = null;
   private cameraTargetReady = false;
   private readyFired = false;
 
@@ -183,8 +185,38 @@ export class WorldScene extends Phaser.Scene {
 
       const wx = pointer.worldX;
       const wy = pointer.worldY;
+
+      // Forgiving mobile/desktop tap snap: if user tapped near an NPC, Monster, or Loot, engage it directly!
+      for (const lv of this.lootVisuals.values()) {
+        if (Phaser.Math.Distance.Between(wx, wy, lv.container.x, lv.container.y) <= 34) {
+          sound.coin();
+          this.cb?.onPickupLoot(lv.uid);
+          return;
+        }
+      }
+      for (const item of this.npcContainers) {
+        if (Phaser.Math.Distance.Between(wx, wy, item.container.x, item.container.y - 28) <= 44) {
+          sound.click();
+          this.cb?.onInteractNpc(item.npc);
+          return;
+        }
+      }
+      for (const mv of this.monsterVisuals.values()) {
+        if (Phaser.Math.Distance.Between(wx, wy, mv.container.x, mv.container.y - 24) <= 42) {
+          this.selectedMonsterUid = mv.uid;
+          this.predictedTarget = null;
+          this.predictedDir = null;
+          this.cb?.onTargetChanged?.(mv.data);
+          this.cb?.onAttackMonster(mv.uid);
+          return;
+        }
+      }
+
+      // Instant 0ms local movement prediction + ground marker!
       this.selectedMonsterUid = null;
       this.cb?.onTargetChanged?.(null);
+      this.predictedDir = null;
+      this.predictedTarget = { x: wx, y: wy };
       this.showClickMarker(wx, wy);
       this.cb?.onMoveTo(wx, wy);
     });
@@ -227,6 +259,8 @@ export class WorldScene extends Phaser.Scene {
     this.selfState = self;
 
     if (mapChanged || this.currentMapId !== self.mapId || !this.groundImage) {
+      this.predictedTarget = null;
+      this.predictedDir = null;
       this.clearDynamicEntities();
       this.buildMap(self.mapId);
       if (mapChanged) {
@@ -254,6 +288,11 @@ export class WorldScene extends Phaser.Scene {
   public updateSelfState(self: PlayerState): void {
     this.selfState = self;
     this.updateNpcQuestBadges();
+  }
+
+  public setPredictedDir(dx: number, dy: number): void {
+    this.predictedTarget = null;
+    this.predictedDir = Math.abs(dx) < 0.05 && Math.abs(dy) < 0.05 ? null : { dx, dy };
   }
 
   public getSelectedTargetUid(): string | null {
@@ -852,6 +891,8 @@ export class WorldScene extends Phaser.Scene {
     sprite.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (pointer.event.target !== this.game.canvas) return;
       this.selectedMonsterUid = m.uid;
+      this.predictedTarget = null;
+      this.predictedDir = null;
       this.cb?.onTargetChanged?.(m);
       this.cb?.onAttackMonster(m.uid);
     });
@@ -1367,6 +1408,8 @@ export class WorldScene extends Phaser.Scene {
       }
       if (dx !== this.lastWasd.dx || dy !== this.lastWasd.dy) {
         this.lastWasd = { dx, dy };
+        this.predictedTarget = null;
+        this.predictedDir = dx === 0 && dy === 0 ? null : { dx, dy };
         this.cb?.onMoveDir(dx, dy);
       }
     }
@@ -1388,9 +1431,65 @@ export class WorldScene extends Phaser.Scene {
 
     for (const pv of this.playerVisuals.values()) {
       const p = pv.data;
-      const lerp = 1 - Math.exp(-16 * dt);
-      pv.container.x = Phaser.Math.Linear(pv.container.x, p.x, lerp);
-      pv.container.y = Phaser.Math.Linear(pv.container.y, p.y, lerp);
+      const isSelf = p.id === this.selfId;
+
+      if (isSelf && p.hp > 0 && !p.sitting && (!p.castingSkillId || p.castEndTime <= now)) {
+        // Instant 0ms client-side movement prediction + smooth server reconciliation!
+        const speed = this.selfState?.derived.moveSpeed ?? 185;
+        let predDx = 0;
+        let predDy = 0;
+        if (this.predictedDir) {
+          const len = Math.hypot(this.predictedDir.dx, this.predictedDir.dy) || 1;
+          predDx = (this.predictedDir.dx / len) * speed * dt;
+          predDy = (this.predictedDir.dy / len) * speed * dt;
+        } else if (this.predictedTarget) {
+          const dx = this.predictedTarget.x - pv.container.x;
+          const dy = this.predictedTarget.y - pv.container.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 6) {
+            const step = Math.min(d, speed * dt);
+            predDx = (dx / d) * step;
+            predDy = (dy / d) * step;
+          } else {
+            this.predictedTarget = null;
+          }
+        }
+
+        if (predDx !== 0 || predDy !== 0) {
+          pv.container.x = Phaser.Math.Clamp(pv.container.x + predDx, 45, map.width - 45);
+          pv.container.y = Phaser.Math.Clamp(pv.container.y + predDy, 55, map.height - 45);
+          // Immediately flip & face predicted direction on frame 0!
+          const absX = Math.abs(predDx);
+          const absY = Math.abs(predDy);
+          const predDir: Direction =
+            predDy < 0 && absY > absX * 1.15
+              ? 'back'
+              : predDy > 0 && absY > absX * 1.5
+                ? 'front'
+                : predDy > 0 && absX >= absY * 0.4 && absX <= absY * 1.6
+                  ? 'threequarter'
+                  : 'side';
+          const predTex = `char_${p.job}_${predDir}`;
+          if (pv.sprite.texture.key !== predTex && this.textures.exists(predTex)) {
+            pv.sprite.setTexture(predTex);
+          }
+          pv.sprite.setFlipX(predDx < 0 && predDir !== 'front' && predDir !== 'back');
+
+          // Gentle reconciliation with authoritative server position
+          const err = Math.hypot(p.x - pv.container.x, p.y - pv.container.y);
+          const recon = err > 95 ? 1 - Math.exp(-18 * dt) : 1 - Math.exp(-4.5 * dt);
+          pv.container.x = Phaser.Math.Linear(pv.container.x, p.x, recon);
+          pv.container.y = Phaser.Math.Linear(pv.container.y, p.y, recon);
+        } else {
+          const lerp = 1 - Math.exp(-22 * dt);
+          pv.container.x = Phaser.Math.Linear(pv.container.x, p.x, lerp);
+          pv.container.y = Phaser.Math.Linear(pv.container.y, p.y, lerp);
+        }
+      } else {
+        const lerp = 1 - Math.exp(-18 * dt);
+        pv.container.x = Phaser.Math.Linear(pv.container.x, p.x, lerp);
+        pv.container.y = Phaser.Math.Linear(pv.container.y, p.y, lerp);
+      }
       pv.container.setDepth(pv.container.y);
 
       const movedDist = Math.hypot(pv.container.x - pv.lastX, pv.container.y - pv.lastY);
@@ -1398,11 +1497,13 @@ export class WorldScene extends Phaser.Scene {
       pv.lastX = pv.container.x;
       pv.lastY = pv.container.y;
 
-      const texKey = `char_${p.job}_${p.dir}`;
-      if (pv.sprite.texture.key !== texKey && this.textures.exists(texKey)) {
-        pv.sprite.setTexture(texKey);
+      if (!isSelf || (!this.predictedTarget && !this.predictedDir)) {
+        const texKey = `char_${p.job}_${p.dir}`;
+        if (pv.sprite.texture.key !== texKey && this.textures.exists(texKey)) {
+          pv.sprite.setTexture(texKey);
+        }
+        pv.sprite.setFlipX(p.flipX);
       }
-      pv.sprite.setFlipX(p.flipX);
 
       const refTag = p.weaponRefine >= 5 ? ` +${p.weaponRefine}` : '';
       pv.nameText.setText(`${p.name} [Lv.${p.baseLv}]${refTag}`);

@@ -86,6 +86,13 @@ export class HudController {
   private windowHostEl: HTMLElement;
   private respawnHostEl: HTMLElement;
   private mobileChatOpen = false;
+  private lastHotbarSig = '';
+  private lastQuestSig = '';
+  private lastTowerSig = '';
+  private lastWindowSig = '';
+  private lastTargetSig = '';
+  private lastRespawnDead: boolean | null = null;
+  private basicDomReady = false;
 
   constructor(
     root: HTMLElement,
@@ -231,7 +238,12 @@ export class HudController {
       knob.style.transform = `translate(${dx}px, ${dy}px)`;
 
       const now = performance.now();
-      if (now - lastEmit > 55) {
+      if (d < 8) {
+        this.scene.setPredictedDir(0, 0);
+      } else {
+        this.scene.setPredictedDir(dx / maxRadius, dy / maxRadius);
+      }
+      if (now - lastEmit > 45) {
         lastEmit = now;
         if (d < 8) {
           this.net.moveDir(0, 0);
@@ -244,6 +256,7 @@ export class HudController {
     const resetStick = () => {
       activePointerId = null;
       knob.style.transform = 'translate(0px, 0px)';
+      this.scene.setPredictedDir(0, 0);
       this.net.moveDir(0, 0);
     };
 
@@ -279,7 +292,8 @@ export class HudController {
     chatBtn.type = 'button';
     chatBtn.className = 'mobile-act-btn mobile-chat-toggle';
     chatBtn.innerHTML = '<span style="font-size:18px;">💬</span><span>Chat</span>';
-    chatBtn.addEventListener('click', (e) => {
+    chatBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       sound.click();
       this.mobileChatOpen = !this.mobileChatOpen;
@@ -290,7 +304,8 @@ export class HudController {
     lootBtn.type = 'button';
     lootBtn.className = 'mobile-act-btn loot';
     lootBtn.innerHTML = '<span style="font-size:18px;">🪙</span><span>Loot</span>';
-    lootBtn.addEventListener('click', (e) => {
+    lootBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       this.scene.pickupNearestLoot();
     });
@@ -304,7 +319,8 @@ export class HudController {
     skill1Btn.type = 'button';
     skill1Btn.className = 'mobile-act-btn';
     skill1Btn.innerHTML = '<span style="font-size:18px;">✨</span><span>Skill</span>';
-    skill1Btn.addEventListener('click', (e) => {
+    skill1Btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       this.activateHotbarSlot(0);
     });
@@ -313,7 +329,8 @@ export class HudController {
     atkBtn.type = 'button';
     atkBtn.className = 'mobile-act-btn atk';
     atkBtn.innerHTML = '<span style="font-size:22px;">⚔️</span><span>ATK</span>';
-    atkBtn.addEventListener('click', (e) => {
+    atkBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       sound.click();
       this.scene.attackNearestMonster();
@@ -510,10 +527,16 @@ export class HudController {
 
   private renderTowerBanner(): void {
     if (!this.self || this.self.mapId !== 'endless_tower' || !this.towerState) {
-      this.towerBannerEl.innerHTML = '';
+      if (this.lastTowerSig !== '') {
+        this.lastTowerSig = '';
+        this.towerBannerEl.innerHTML = '';
+      }
       return;
     }
     const t = this.towerState;
+    const sig = `${t.floor}:${t.remainingMobs}:${t.cleared}`;
+    if (sig === this.lastTowerSig) return;
+    this.lastTowerSig = sig;
     this.towerBannerEl.innerHTML = `
       <div class="tower-banner">
         <div>
@@ -547,6 +570,38 @@ export class HudController {
     this.updateSelf(self);
   }
 
+  private computeWindowSignature(s: PlayerState): string {
+    // Only re-render open modals when actual modal-relevant fields change (NEVER on HP/SP regen!)
+    return JSON.stringify({
+      win: this.openWin,
+      npc: this.activeNpc?.id,
+      bsTab: this.blacksmithTab,
+      qTab: this.questNpcTab,
+      bagTab: this.bagTab,
+      wTab: this.worldTab,
+      job: s.job,
+      mapId: s.mapId,
+      baseLv: s.baseLv,
+      jobLv: s.jobLv,
+      zeny: s.zeny,
+      spPts: s.statPoints,
+      skPts: s.skillPoints,
+      stats: s.stats,
+      eq: s.equipment,
+      ref: s.equipmentRefines,
+      cards: s.equipmentCards,
+      inv: s.inventory,
+      sk: s.learnedSkills,
+      q: s.quests,
+      disc: s.discoveredMaps,
+      pets: s.ownedPets,
+      pet: s.activePetId,
+      pin: s.hasPin,
+      bosses: this.openWin === 'worldmap' ? this.bossStatuses : null,
+      lb: this.openWin === 'worldmap' && this.worldTab === 'leaderboard' ? this.leaderboard : null,
+    });
+  }
+
   public updateSelf(self: PlayerState): void {
     this.self = self;
     this.renderBasicHud();
@@ -555,19 +610,30 @@ export class HudController {
     this.renderTowerBanner();
     this.renderRespawn();
     if (this.openWin !== 'none') {
-      this.renderWindow();
+      const nextSig = this.computeWindowSignature(self);
+      if (nextSig !== this.lastWindowSig) {
+        this.lastWindowSig = nextSig;
+        this.renderWindow();
+      }
     }
   }
 
   public updateBossStatuses(statuses: BossStatusEntry[]): void {
     this.bossStatuses = statuses;
-    if (this.openWin === 'worldmap') {
-      this.renderWindow();
+    if (this.openWin === 'worldmap' && this.self) {
+      const nextSig = this.computeWindowSignature(this.self);
+      if (nextSig !== this.lastWindowSig) {
+        this.lastWindowSig = nextSig;
+        this.renderWindow();
+      }
     }
   }
 
   public setTargetMonster(m: MonsterInstance | null): void {
     this.targetMonster = m;
+    const sig = m ? `${m.uid}:${m.hp}:${m.maxHp}` : '';
+    if (sig === this.lastTargetSig) return;
+    this.lastTargetSig = sig;
     if (!m) {
       this.targetEl.innerHTML = '';
       return;
@@ -627,6 +693,7 @@ export class HudController {
   public openNpcDialog(npc: NpcDef): void {
     this.activeNpc = npc;
     this.openWin = 'npc';
+    this.lastWindowSig = '';
     this.renderWindow();
     this.renderBasicHud();
   }
@@ -634,6 +701,7 @@ export class HudController {
   private toggleWindow(win: OpenWindow): void {
     sound.click();
     this.openWin = this.openWin === win ? 'none' : win;
+    this.lastWindowSig = '';
     this.renderWindow();
     this.renderBasicHud();
   }
@@ -649,84 +717,167 @@ export class HudController {
     const hasStatPts = s.statPoints >= 2;
     const hasSkillPts = s.skillPoints >= 1;
 
-    this.basicEl.innerHTML = `
-      <div class="hud-basic-top">
-        <div class="hud-avatar">
-          <img src="/assets/characters/${s.job}_front.png" alt="${job.name}" />
-        </div>
-        <div class="hud-name-block">
-          <div class="hud-char-name">${this.escapeHtml(s.name)} ${s.sitting ? '<span style="font-size:11px;color:#3867d6;">(Sitting)</span>' : ''}</div>
-          <div class="hud-job-row">
-            <span style="color:${job.accentColor};">${job.name}</span>
-            <span class="hud-zeny">🪙 ${s.zeny.toLocaleString()}z</span>
+    // Build DOM skeleton ONCE so HUD buttons are NEVER destroyed mid-click during HP/SP ticks!
+    if (!this.basicDomReady) {
+      this.basicDomReady = true;
+      this.basicEl.innerHTML = `
+        <div class="hud-basic-top">
+          <div class="hud-avatar"><img data-b-avatar alt="" /></div>
+          <div class="hud-name-block">
+            <div class="hud-char-name" data-b-name></div>
+            <div class="hud-job-row">
+              <span data-b-job></span>
+              <span class="hud-zeny" data-b-zeny></span>
+            </div>
+            <div style="font-size:11px;font-weight:800;color:#5a4632;margin-top:2px;" data-b-lv></div>
+            <div class="coop-pill" data-b-coop style="display:none;"></div>
           </div>
-          <div style="font-size:11px;font-weight:800;color:#5a4632;margin-top:2px;">
-            Base Lv.${s.baseLv} &nbsp;·&nbsp; Job Lv.${s.jobLv}
+        </div>
+        <div class="bar-row">
+          <div class="bar-label">HP</div>
+          <div class="bar-track">
+            <div class="bar-fill hp" data-b-hp-fill></div>
+            <div class="bar-val" data-b-hp-val></div>
           </div>
-          ${s.coopBonusPct ? `<div class="coop-pill">🤝 Co-op Party +${s.coopBonusPct}% EXP</div>` : ''}
         </div>
-      </div>
+        <div class="bar-row">
+          <div class="bar-label">SP</div>
+          <div class="bar-track">
+            <div class="bar-fill sp" data-b-sp-fill></div>
+            <div class="bar-val" data-b-sp-val></div>
+          </div>
+        </div>
+        <div class="bar-row" style="margin-bottom:3px;">
+          <div class="bar-label" style="font-size:10px;">Base</div>
+          <div class="bar-track thin"><div class="bar-fill bexp" data-b-bexp-fill></div></div>
+          <div style="font-size:10px;font-weight:800;width:34px;text-align:right;" data-b-bexp-val></div>
+        </div>
+        <div class="bar-row" style="margin-bottom:0;">
+          <div class="bar-label" style="font-size:10px;">Job</div>
+          <div class="bar-track thin"><div class="bar-fill jexp" data-b-jexp-fill></div></div>
+          <div style="font-size:10px;font-weight:800;width:34px;text-align:right;" data-b-jexp-val></div>
+        </div>
+        <div class="hud-menu-row">
+          <button class="hud-pill-btn" data-win="status">Stats<span class="pill-dot" data-dot-stat style="display:none;"></span></button>
+          <button class="hud-pill-btn" data-win="inventory">Bag</button>
+          <button class="hud-pill-btn" data-win="skills">Skills<span class="pill-dot" data-dot-skill style="display:none;"></span></button>
+          <button class="hud-pill-btn" data-win="quests">Quests</button>
+          <button class="hud-pill-btn" data-act="sit">Sit</button>
+          <button class="hud-pill-btn" data-act="bgm" title="Toggle Biome Music">🎵</button>
+          <button class="hud-pill-btn" data-act="mute" title="Mute All Sound">🔊</button>
+        </div>
+      `;
+      this.basicEl.querySelectorAll<HTMLButtonElement>('[data-win]').forEach((b) => {
+        b.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.toggleWindow(b.dataset.win as OpenWindow);
+        });
+      });
+      this.basicEl.querySelector('[data-act="sit"]')?.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        sound.click();
+        this.net.toggleSit();
+      });
+      this.basicEl.querySelector('[data-act="bgm"]')?.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        sound.toggleBgm();
+        this.renderBasicHud();
+      });
+      this.basicEl.querySelector('[data-act="mute"]')?.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        sound.muted = !sound.muted;
+        this.renderBasicHud();
+      });
+    }
 
-      <div class="bar-row">
-        <div class="bar-label">HP</div>
-        <div class="bar-track">
-          <div class="bar-fill hp ${hpPct < 30 ? 'low' : ''}" style="width:${hpPct}%"></div>
-          <div class="bar-val">${s.hp} / ${s.derived.maxHp}</div>
-        </div>
-      </div>
-      <div class="bar-row">
-        <div class="bar-label">SP</div>
-        <div class="bar-track">
-          <div class="bar-fill sp" style="width:${spPct}%"></div>
-          <div class="bar-val">${s.sp} / ${s.derived.maxSp}</div>
-        </div>
-      </div>
-      <div class="bar-row" style="margin-bottom:3px;">
-        <div class="bar-label" style="font-size:10px;">Base</div>
-        <div class="bar-track thin"><div class="bar-fill bexp" style="width:${bexpPct}%"></div></div>
-        <div style="font-size:10px;font-weight:800;width:34px;text-align:right;">${Math.floor(bexpPct)}%</div>
-      </div>
-      <div class="bar-row" style="margin-bottom:0;">
-        <div class="bar-label" style="font-size:10px;">Job</div>
-        <div class="bar-track thin"><div class="bar-fill jexp" style="width:${jexpPct}%"></div></div>
-        <div style="font-size:10px;font-weight:800;width:34px;text-align:right;">${Math.floor(jexpPct)}%</div>
-      </div>
+    // Fast in-place updates (zero DOM teardown!)
+    const avatarImg = this.basicEl.querySelector<HTMLImageElement>('[data-b-avatar]');
+    const wantSrc = `/assets/characters/${s.job}_front.png`;
+    if (avatarImg && !avatarImg.src.endsWith(wantSrc)) avatarImg.src = wantSrc;
 
-      <div class="hud-menu-row">
-        <button class="hud-pill-btn ${this.openWin === 'status' ? 'active' : ''}" data-win="status">
-          Stats${hasStatPts ? '<span class="pill-dot"></span>' : ''}
-        </button>
-        <button class="hud-pill-btn ${this.openWin === 'inventory' ? 'active' : ''}" data-win="inventory">Bag</button>
-        <button class="hud-pill-btn ${this.openWin === 'skills' ? 'active' : ''}" data-win="skills">
-          Skills${hasSkillPts ? '<span class="pill-dot"></span>' : ''}
-        </button>
-        <button class="hud-pill-btn ${this.openWin === 'quests' ? 'active' : ''}" data-win="quests">Quests</button>
-        <button class="hud-pill-btn" data-act="sit">${s.sitting ? 'Stand' : 'Sit'}</button>
-        <button class="hud-pill-btn" data-act="bgm" title="Toggle Biome Music">${sound.bgmMuted ? '🎵✕' : '🎵'}</button>
-        <button class="hud-pill-btn" data-act="mute" title="Mute All Sound">${sound.muted ? '🔇' : '🔊'}</button>
-      </div>
-    `;
+    const nameEl = this.basicEl.querySelector<HTMLElement>('[data-b-name]');
+    if (nameEl) nameEl.textContent = `${s.name}${s.sitting ? ' (Sitting)' : ''}`;
+
+    const jobEl = this.basicEl.querySelector<HTMLElement>('[data-b-job]');
+    if (jobEl) {
+      jobEl.textContent = job.name;
+      jobEl.style.color = job.accentColor;
+    }
+    const zenyEl = this.basicEl.querySelector<HTMLElement>('[data-b-zeny]');
+    if (zenyEl) zenyEl.textContent = `🪙 ${s.zeny.toLocaleString()}z`;
+
+    const lvEl = this.basicEl.querySelector<HTMLElement>('[data-b-lv]');
+    if (lvEl) lvEl.textContent = `Base Lv.${s.baseLv} · Job Lv.${s.jobLv}`;
+
+    const coopEl = this.basicEl.querySelector<HTMLElement>('[data-b-coop]');
+    if (coopEl) {
+      if (s.coopBonusPct) {
+        coopEl.style.display = 'inline-block';
+        coopEl.textContent = `🤝 Co-op Party +${s.coopBonusPct}% EXP`;
+      } else {
+        coopEl.style.display = 'none';
+      }
+    }
+
+    const hpFill = this.basicEl.querySelector<HTMLElement>('[data-b-hp-fill]');
+    if (hpFill) {
+      hpFill.style.width = `${hpPct}%`;
+      hpFill.classList.toggle('low', hpPct < 30);
+    }
+    const hpVal = this.basicEl.querySelector<HTMLElement>('[data-b-hp-val]');
+    if (hpVal) hpVal.textContent = `${s.hp} / ${s.derived.maxHp}`;
+
+    const spFill = this.basicEl.querySelector<HTMLElement>('[data-b-sp-fill]');
+    if (spFill) spFill.style.width = `${spPct}%`;
+    const spVal = this.basicEl.querySelector<HTMLElement>('[data-b-sp-val]');
+    if (spVal) spVal.textContent = `${s.sp} / ${s.derived.maxSp}`;
+
+    const bexpFill = this.basicEl.querySelector<HTMLElement>('[data-b-bexp-fill]');
+    if (bexpFill) bexpFill.style.width = `${bexpPct}%`;
+    const bexpVal = this.basicEl.querySelector<HTMLElement>('[data-b-bexp-val]');
+    if (bexpVal) bexpVal.textContent = `${Math.floor(bexpPct)}%`;
+
+    const jexpFill = this.basicEl.querySelector<HTMLElement>('[data-b-jexp-fill]');
+    if (jexpFill) jexpFill.style.width = `${jexpPct}%`;
+    const jexpVal = this.basicEl.querySelector<HTMLElement>('[data-b-jexp-val]');
+    if (jexpVal) jexpVal.textContent = `${Math.floor(jexpPct)}%`;
 
     this.basicEl.querySelectorAll<HTMLButtonElement>('[data-win]').forEach((b) => {
-      b.addEventListener('click', () => this.toggleWindow(b.dataset.win as OpenWindow));
+      b.classList.toggle('active', this.openWin === b.dataset.win);
     });
-    this.basicEl.querySelector('[data-act="sit"]')?.addEventListener('click', () => {
-      sound.click();
-      this.net.toggleSit();
-    });
-    this.basicEl.querySelector('[data-act="bgm"]')?.addEventListener('click', () => {
-      sound.toggleBgm();
-      this.renderBasicHud();
-    });
-    this.basicEl.querySelector('[data-act="mute"]')?.addEventListener('click', () => {
-      sound.muted = !sound.muted;
-      this.renderBasicHud();
-    });
+    const dotStat = this.basicEl.querySelector<HTMLElement>('[data-dot-stat]');
+    if (dotStat) dotStat.style.display = hasStatPts ? 'block' : 'none';
+    const dotSkill = this.basicEl.querySelector<HTMLElement>('[data-dot-skill]');
+    if (dotSkill) dotSkill.style.display = hasSkillPts ? 'block' : 'none';
+
+    const sitBtn = this.basicEl.querySelector<HTMLElement>('[data-act="sit"]');
+    if (sitBtn) sitBtn.textContent = s.sitting ? 'Stand' : 'Sit';
+    const bgmBtn = this.basicEl.querySelector<HTMLElement>('[data-act="bgm"]');
+    if (bgmBtn) bgmBtn.textContent = sound.bgmMuted ? '🎵✕' : '🎵';
+    const muteBtn = this.basicEl.querySelector<HTMLElement>('[data-act="mute"]');
+    if (muteBtn) muteBtn.textContent = sound.muted ? '🔇' : '🔊';
   }
 
   private renderHotbar(): void {
     const s = this.self;
     if (!s) return;
+    const sig = s.hotbar
+      .map((e) => {
+        if (!e) return '';
+        if (e.startsWith('item:')) {
+          const qty = s.inventory.find((i) => i.itemId === e.slice(5))?.quantity ?? 0;
+          return `${e}:${qty}`;
+        }
+        return e;
+      })
+      .join('|');
+    if (sig === this.lastHotbarSig) return;
+    this.lastHotbarSig = sig;
+
     this.hotbarEl.innerHTML = s.hotbar
       .map((entry, idx) => {
         let icon = '';
@@ -760,13 +911,20 @@ export class HudController {
       .join('');
 
     this.hotbarEl.querySelectorAll<HTMLButtonElement>('[data-slot]').forEach((btn) => {
-      btn.addEventListener('click', () => this.activateHotbarSlot(Number(btn.dataset.slot)));
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.activateHotbarSlot(Number(btn.dataset.slot));
+      });
     });
   }
 
   private renderQuestTracker(): void {
     const s = this.self;
     if (!s) return;
+    const sig = JSON.stringify(s.quests);
+    if (sig === this.lastQuestSig) return;
+    this.lastQuestSig = sig;
     const active = Object.values(s.quests).filter((q) => !q.turnedIn);
     if (active.length === 0) {
       this.questTrackerEl.innerHTML = `
@@ -801,7 +959,10 @@ export class HudController {
   }
 
   private renderRespawn(): void {
-    if (!this.self || this.self.hp > 0) {
+    const isDead = Boolean(this.self && this.self.hp <= 0);
+    if (this.lastRespawnDead === isDead) return;
+    this.lastRespawnDead = isDead;
+    if (!isDead) {
       this.respawnHostEl.innerHTML = '';
       return;
     }
