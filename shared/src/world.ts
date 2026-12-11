@@ -22,7 +22,7 @@ export const NPCS: NpcDef[] = [
     mapId: 'tamago_town',
     x: 980,
     y: 530,
-    greeting: 'Hoho! Ready to awaken your true Ragnarok destiny? Switch between all 8 Tamago Job Classes anytime!',
+    greeting: 'Every hero begins as a Novice! Reach Base Lv.5 (or Lv.10 for Paladin), choose your destiny, and complete that Job’s unique Trial Quest to promote!',
   },
   {
     id: 'npc_shop_town',

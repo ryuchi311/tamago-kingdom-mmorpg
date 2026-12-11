@@ -198,7 +198,7 @@ export class CharacterStore {
     return list.slice(0, 12);
   }
 
-  public getOrCreate(rawName: string, requestedJob: JobId = 'novice'): PlayerState {
+  public getOrCreate(rawName: string, _requestedJob: JobId = 'novice'): PlayerState {
     const cleanName = rawName.trim().slice(0, 18) || 'TamagoChick';
     const key = cleanName.toLowerCase();
     const existing = this.characters.get(key);
@@ -208,18 +208,12 @@ export class CharacterStore {
       return existing;
     }
 
-    const job: JobId = JOBS[requestedJob] ? requestedJob : 'novice';
+    // Classic Ragnarok Rule: EVERY new adventurer starts as a Novice!
+    const job: JobId = 'novice';
     const jobDef = JOBS[job];
     const spawnMap = MAPS.tamago_town;
 
     const stats = { str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 };
-    if (job === 'swordsman') { stats.str = 8; stats.vit = 7; }
-    else if (job === 'acolyte') { stats.int = 8; stats.vit = 6; }
-    else if (job === 'archer') { stats.dex = 8; stats.agi = 7; }
-    else if (job === 'mage') { stats.int = 9; stats.dex = 6; }
-    else if (job === 'merchant') { stats.str = 7; stats.luk = 7; }
-    else if (job === 'thief') { stats.agi = 8; stats.luk = 7; }
-    else if (job === 'crusader') { stats.vit = 8; stats.str = 7; stats.int = 6; }
 
     const equipment = {
       weapon: jobDef.starterWeapon,

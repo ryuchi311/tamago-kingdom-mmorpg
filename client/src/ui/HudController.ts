@@ -1,6 +1,7 @@
 import {
   CRAFT_RECIPES,
   ELEMENT_META,
+  getJobTrialQuest,
   getNpcsOnMap,
   getRefineCost,
   getRefineSuccessRate,
@@ -400,15 +401,16 @@ export class HudController {
 
   private renderLoginScreen(): void {
     const job = JOBS[this.selectedStarterJob];
-    const skills = getSkillsForJob(this.selectedStarterJob);
+    const skills = getSkillsForJob(this.selectedStarterJob).filter((s) => !s.isPassive);
+    const trial = getJobTrialQuest(this.selectedStarterJob);
 
     this.loginEl.innerHTML = `
       <div class="login-overlay">
         <div class="login-card">
           <div class="login-banner">
-            <div class="login-badge">✨ 6 MAPS · 18 ESCALATING MOBS · +10 FORGE · MONSTER CARDS ✨</div>
+            <div class="login-badge">🐣 CLASSIC RAGNAROK PROGRESSION · NOVICE → JOB CHANGE TRIALS 🐣</div>
             <h1 class="login-title">Tamago Kingdom Online</h1>
-            <p class="login-subtitle">Explore from Sunny Meadow to Glast Eggheim Citadel, craft epic gear, hunt rare Monster Cards & defeat MVPs!</p>
+            <p class="login-subtitle">Every new adventurer starts as a <strong>Novice</strong>! Reach <strong>Base Lv.5</strong> (Lv.10 for Paladin) and complete your chosen Job's unique Trial Quest at Elder Cluck!</p>
           </div>
 
           <div class="login-grid">
@@ -427,10 +429,17 @@ export class HudController {
                 <img class="preview-sprite" src="/assets/characters/${this.selectedStarterJob}_${this.previewDir}.png" alt="${job.name}" />
               </div>
               <div class="preview-job-name">${job.name}</div>
-              <div style="font-size:11.5px;font-weight:800;color:#4a351d;margin-bottom:6px;">${job.title}</div>
+              <div style="font-size:11.5px;font-weight:800;color:#4a351d;margin-bottom:6px;">
+                ${trial ? `Unlock at Base Lv.${trial.minLevel} via Job Trial` : '★ Starting Class for All New Chicks'}
+              </div>
               <div class="preview-job-desc">
                 <div>${job.description}</div>
-                <div style="margin-top:6px;font-weight:800;color:#1e4a2b;">
+                ${
+                  trial
+                    ? `<div style="margin-top:5px;font-weight:800;color:#6d28d9;">Trial: ${trial.objective.type === 'kill' ? 'Defeat' : trial.objective.type === 'collect' ? 'Collect' : 'Discover'} ${trial.objective.required > 1 ? `${trial.objective.required}x ` : ''}${trial.objective.targetName}</div>`
+                    : ''
+                }
+                <div style="margin-top:4px;font-weight:800;color:#1e4a2b;">
                   Skills: ${skills.map((s) => `${s.icon} ${s.name}`).join(' · ')}
                 </div>
               </div>
@@ -439,17 +448,19 @@ export class HudController {
             <div style="display:flex;flex-direction:column;justify-content:space-between;">
               <div>
                 <div style="font-family:'Fredoka',sans-serif;font-size:15px;margin-bottom:8px;color:#4a331d;">
-                  Select Starter Class (switch freely anytime at Elder Cluck!):
+                  Preview Job Paths (All new characters begin as Novice):
                 </div>
                 <div class="job-picker-grid">
-                  ${JOB_ORDER.map(
-                    (jid) => `
-                    <button type="button" class="job-tile ${jid === this.selectedStarterJob ? 'selected' : ''}" data-job="${jid}">
-                      <img src="/assets/characters/${jid}_front.png" alt="${JOBS[jid].name}" />
-                      <div class="job-tile-label">${JOBS[jid].name}</div>
-                    </button>
-                  `,
-                  ).join('')}
+                  ${JOB_ORDER.map((jid) => {
+                    const tr = getJobTrialQuest(jid);
+                    return `
+                      <button type="button" class="job-tile ${jid === this.selectedStarterJob ? 'selected' : ''}" data-job="${jid}">
+                        <img src="/assets/characters/${jid}_front.png" alt="${JOBS[jid].name}" />
+                        <div class="job-tile-label">${JOBS[jid].name}</div>
+                        <div style="font-size:9.5px;font-weight:800;color:${tr ? '#6d28d9' : '#2b8a3e'};">${tr ? `Lv.${tr.minLevel} Trial` : 'Start Class'}</div>
+                      </button>
+                    `;
+                  }).join('')}
                 </div>
               </div>
 
@@ -457,11 +468,11 @@ export class HudController {
                 <form id="login-form" class="login-form-row" style="flex-wrap:wrap;">
                   <input id="char-name-input" class="ro-input" type="text" maxlength="18" placeholder="Chick Adventurer Name..." value="${this.escapeHtml(this.enteredName)}" required />
                   <input id="char-pin-input" class="ro-input" style="max-width:165px;" type="password" maxlength="16" placeholder="PIN (optional)" value="${this.escapeHtml(this.enteredPin)}" />
-                  <button type="submit" class="ro-btn-primary">Enter Kingdom ▶</button>
+                  <button type="submit" class="ro-btn-primary">Start as Novice ▶</button>
                 </form>
                 ${this.authErrorMsg ? `<div class="auth-error">${this.escapeHtml(this.authErrorMsg)}</div>` : ''}
                 <div class="login-tip">
-                  💾 Progress saves by name! Optional 4+ char PIN protects your chick on public servers · Co-op Party +20–60% EXP!
+                  💾 New chicks start as Novice · Existing saved names resume their saved job & level!
                 </div>
               </div>
             </div>
@@ -940,7 +951,16 @@ export class HudController {
         .map((qp) => {
           const def = QUESTS[qp.questId];
           if (!def) return '';
-          const turnNpc = def.turnInNpcId === 'npc_scout_cavern' ? 'Scout Pebble' : def.turnInNpcId === 'npc_scout_desert' ? 'Nomad Sunny' : def.turnInNpcId === 'npc_scout_citadel' ? 'Paladin Vesper' : 'Captain Yolk';
+          const turnNpc =
+            def.turnInNpcId === 'npc_job_town'
+              ? 'Elder Cluck'
+              : def.turnInNpcId === 'npc_scout_cavern'
+                ? 'Scout Pebble'
+                : def.turnInNpcId === 'npc_scout_desert'
+                  ? 'Nomad Sunny'
+                  : def.turnInNpcId === 'npc_scout_citadel'
+                    ? 'Paladin Vesper'
+                    : 'Captain Yolk';
           return `
             <div class="qt-item">
               <div><span class="quest-tag ${def.category}">${def.category.toUpperCase()}</span><strong>${def.title}</strong></div>
@@ -1481,24 +1501,66 @@ export class HudController {
         </div>
       `;
     } else if (npc.role === 'jobmaster') {
+      const targetJobs = JOB_ORDER.filter((j) => j !== 'novice');
       bodyHtml = `
-        <div style="font-size:12.5px;font-weight:700;margin-bottom:10px;color:#5a4632;">
-          Click any Tamago class below to switch immediately — includes class skills & starter weapon!
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:10px;background:#fff8db;border:2px solid #e7c067;border-radius:10px;padding:8px 11px;color:#5a4632;">
+          🐣 <strong>Current: ${JOBS[s.job].name} (Base Lv.${s.baseLv})</strong> — Choose a Job below at the required level, complete its unique Trial Quest, then return here to promote!
         </div>
-        <div class="job-change-grid">
-          ${JOB_ORDER.map((jid) => {
-            const j = JOBS[jid];
-            const isCur = s.job === jid;
-            return `
-              <button class="job-tile ${isCur ? 'selected' : ''}" data-change-job="${jid}">
-                <img src="/assets/characters/${jid}_front.png" alt="${j.name}" />
-                <div class="job-tile-label">${j.name}</div>
-                <div style="font-size:10.5px;color:${isCur ? '#b85c00' : '#3867d6'};font-weight:800;margin-top:3px;">
-                  ${isCur ? '★ Current' : 'Switch Job'}
+        <div class="job-trial-grid">
+          ${targetJobs
+            .map((jid) => {
+              const j = JOBS[jid];
+              const trial = getJobTrialQuest(jid)!;
+              const prog = s.quests[trial.id];
+              const isCur = s.job === jid;
+              const lvMet = s.baseLv >= trial.minLevel;
+
+              let cardCls = '';
+              let btnHtml = '';
+              if (isCur) {
+                cardCls = 'current';
+                btnHtml = `<span style="font-size:11.5px;font-weight:800;color:#b85c00;">★ Current Job</span>`;
+              } else if (prog?.turnedIn) {
+                btnHtml = `<button class="mini-btn" data-change-job="${jid}">🔄 Switch (Trial Done)</button>`;
+              } else if (prog?.completed) {
+                cardCls = 'ready';
+                btnHtml = `<button class="mini-btn green" data-q-turnin="${trial.id}">👑 Complete & Promote!</button>`;
+              } else if (prog) {
+                cardCls = 'active';
+                btnHtml = `<span style="font-size:11.5px;font-weight:800;color:#6d28d9;">⏳ Trial: ${prog.progress} / ${trial.objective.required}</span>`;
+              } else if (!lvMet) {
+                btnHtml = `<button class="mini-btn" disabled>🔒 Requires Base Lv.${trial.minLevel}</button>`;
+              } else {
+                btnHtml = `<button class="mini-btn gold" data-q-accept="${trial.id}">📜 Start Job Trial</button>`;
+              }
+
+              const objVerb =
+                trial.objective.type === 'kill'
+                  ? 'Defeat'
+                  : trial.objective.type === 'collect'
+                    ? 'Collect'
+                    : 'Discover';
+
+              return `
+                <div class="job-trial-card ${cardCls}" style="opacity:${lvMet || prog || isCur ? '1' : '0.72'};">
+                  <img src="/assets/characters/${jid}_front.png" alt="${j.name}" />
+                  <div style="flex:1;min-width:0;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                      <strong style="font-family:'Fredoka',sans-serif;font-size:14px;color:${j.accentColor};">${j.name}</strong>
+                      <span class="zone-badge ${lvMet ? 'safe' : 'combat'}">Lv.${trial.minLevel}+</span>
+                    </div>
+                    <div style="font-size:11px;font-weight:800;color:#4f3d2b;margin:2px 0;">
+                      ${trial.title}
+                    </div>
+                    <div style="font-size:11px;color:#665544;margin-bottom:6px;">
+                      Trial: <strong>${objVerb} ${trial.objective.required > 1 ? `${trial.objective.required}x ` : ''}${trial.objective.targetName}</strong>
+                    </div>
+                    <div>${btnHtml}</div>
+                  </div>
                 </div>
-              </button>
-            `;
-          }).join('')}
+              `;
+            })
+            .join('')}
         </div>
       `;
     } else if (npc.role === 'shop') {

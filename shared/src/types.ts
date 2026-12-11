@@ -145,7 +145,7 @@ export interface SkillDef {
   maxLevel?: number;
 }
 
-export type QuestCategory = 'main' | 'bounty' | 'side';
+export type QuestCategory = 'main' | 'bounty' | 'side' | 'job';
 
 export interface QuestObjective {
   type: 'kill' | 'collect' | 'explore' | 'talk';
@@ -159,6 +159,7 @@ export interface QuestDef {
   title: string;
   category: QuestCategory;
   chapter?: number;
+  targetJobId?: JobId;
   giverNpcId: string;
   turnInNpcId?: string;
   description: string;

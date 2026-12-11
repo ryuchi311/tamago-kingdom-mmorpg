@@ -7,11 +7,13 @@ import {
   EMPTY_CARDS,
   EMPTY_REFINES,
   getElementMultiplier,
+  getJobTrialQuest,
   getRefineCost,
   getRefineSuccessRate,
   getSkillEffectiveMultiplier,
   getTowerFloorDef,
   ITEMS,
+  JOB_ORDER,
   MAP_ORDER,
   MAPS,
   MONSTERS,
@@ -81,6 +83,17 @@ for (let f = 1; f <= 20; f++) {
   const tf = getTowerFloorDef(f);
   assert.ok(tf.mobs.length > 0, `Tower floor ${f} must spawn monsters`);
   if (tf.rewardItem) assert.ok(ITEMS[tf.rewardItem.itemId], `Tower floor ${f} reward invalid`);
+}
+
+// Verify all 7 non-novice jobs have a unique Job Trial Quest
+const trialTargets = new Set<string>();
+for (const jid of JOB_ORDER) {
+  if (jid === 'novice') continue;
+  const t = getJobTrialQuest(jid);
+  assert.ok(t, `Missing Job Trial quest for ${jid}`);
+  const sig = `${t.objective.type}:${t.objective.targetId}`;
+  assert.ok(!trialTargets.has(sig), `Job Trial for ${jid} should have a unique objective (${sig})`);
+  trialTargets.add(sig);
 }
 
 // 5. Verify All 7 Maps, Portals, NPCs, Monsters, Sprites, Recipes & Quests have ZERO dangling references

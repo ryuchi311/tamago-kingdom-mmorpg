@@ -5,6 +5,7 @@ import {
   getBaseExpForNextLevel,
   getElementMultiplier,
   getJobExpForNextLevel,
+  getJobTrialQuest,
   getRefineCost,
   getRefineSuccessRate,
   getSkillEffectiveCooldown,
@@ -1370,41 +1371,30 @@ export class GameWorld {
         break;
       }
       case 'job_change': {
+        // Direct job change is now ONLY allowed after completing that job's unique Trial Quest!
         const nextJob = payload.jobId;
-        if (!nextJob || !JOBS[nextJob]) return;
-        rp.state.job = nextJob;
-        const jobDef = JOBS[nextJob];
-        const jobSkills = Object.values(SKILLS).filter((s) => s.job === nextJob);
-        for (const sk of jobSkills) {
-          rp.state.learnedSkills[sk.id] = 1;
+        if (!nextJob || nextJob === 'novice' || !JOBS[nextJob]) return;
+        const trial = getJobTrialQuest(nextJob);
+        if (!trial) return;
+        if (rp.state.baseLv < trial.minLevel) {
+          this.sendNotice(rp, `Reach Base Lv.${trial.minLevel} before starting the ${JOBS[nextJob].name} Trial!`);
+          return;
         }
-        rp.state.hotbar[0] = jobSkills[0] ? `skill:${jobSkills[0].id}` : 'skill:first_aid';
-        rp.state.hotbar[1] = jobSkills[1] ? `skill:${jobSkills[1].id}` : rp.state.hotbar[1];
-        if (jobSkills[2]) rp.state.hotbar[2] = `skill:${jobSkills[2].id}`;
-
-        const hasWeapon =
-          rp.state.equipment.weapon === jobDef.starterWeapon ||
-          rp.state.inventory.some((i) => i.itemId === jobDef.starterWeapon);
-        if (!hasWeapon) {
-          this.addItemToInventory(rp.state, jobDef.starterWeapon, 1);
-          this.equipItem(rp, jobDef.starterWeapon);
+        const prog = rp.state.quests[trial.id];
+        if (!prog || !prog.completed) {
+          this.sendNotice(
+            rp,
+            `You must accept and complete "${trial.title}" before becoming a ${JOBS[nextJob].name}!`,
+          );
+          return;
         }
-
-        this.recomputeStats(rp);
-        rp.state.hp = rp.state.derived.maxHp;
-        rp.state.sp = rp.state.derived.maxSp;
-        this.emitCombatEvent({
-          type: 'levelup',
-          mapId: rp.state.mapId,
-          targetId: rp.state.id,
-          x: rp.state.x,
-          y: rp.state.y,
-          label: `JOB: ${jobDef.name}!`,
-          isPlayerTarget: true,
-        });
-        this.broadcastSystem(`✨ ${rp.state.name} became a ${jobDef.name}!`);
-        this.store.savePlayer(rp.state);
-        this.syncSelf(rp);
+        if (!prog.turnedIn) {
+          // Turning in the completed job trial performs the promotion!
+          this.handleNpcAction(socketId, { action: 'quest_turnin', questId: trial.id });
+        } else {
+          // Already completed this job's trial previously — allow switching to unlocked job
+          this.promotePlayerToJob(rp, nextJob);
+        }
         break;
       }
       case 'shop_buy':
@@ -1597,6 +1587,18 @@ export class GameWorld {
         const existing = rp.state.quests[qId];
         if (existing && !existing.turnedIn) return;
         if (existing && existing.turnedIn && !qDef.repeatable) return;
+        if (qDef.category === 'job') {
+          if (rp.state.baseLv < qDef.minLevel) {
+            this.sendNotice(rp, `🔒 Reach Base Lv.${qDef.minLevel} to start "${qDef.title}"!`);
+            return;
+          }
+          // Only 1 active Job Trial at a time — replace any other uncompleted job trial cleanly
+          for (const [otherId, otherProg] of Object.entries(rp.state.quests)) {
+            if (!otherProg.turnedIn && QUESTS[otherId]?.category === 'job' && otherId !== qId) {
+              delete rp.state.quests[otherId];
+            }
+          }
+        }
         if (qDef.prereqQuestId && !rp.state.quests[qDef.prereqQuestId]?.turnedIn) {
           this.sendNotice(rp, `Complete "${QUESTS[qDef.prereqQuestId]?.title}" first!`);
           return;
@@ -1609,7 +1611,7 @@ export class GameWorld {
           timesCompleted: existing?.timesCompleted ?? 0,
         };
         this.refreshCollectAndExploreQuests(rp.state);
-        this.sendNotice(rp, `📜 Accepted Quest: "${qDef.title}"!`);
+        this.sendNotice(rp, `📜 Accepted ${qDef.category === 'job' ? 'Job Trial' : 'Quest'}: "${qDef.title}"!`);
         this.store.savePlayer(rp.state);
         this.syncSelf(rp);
         break;
@@ -1639,6 +1641,13 @@ export class GameWorld {
             this.addItemToInventory(rp.state, ri.itemId, ri.quantity);
           }
         }
+
+        // If this was a Job Change Trial Quest -> PROMOTE THE PLAYER TO THEIR CHOSEN JOB!
+        if (qDef.category === 'job' && qDef.targetJobId) {
+          this.promotePlayerToJob(rp, qDef.targetJobId);
+          return;
+        }
+
         this.refreshCollectAndExploreQuests(rp.state);
         this.sendNotice(
           rp,
@@ -1649,6 +1658,46 @@ export class GameWorld {
         break;
       }
     }
+  }
+
+  private promotePlayerToJob(rp: RuntimePlayer, nextJob: JobId): void {
+    rp.state.job = nextJob;
+    const jobDef = JOBS[nextJob];
+    const jobSkills = Object.values(SKILLS).filter((s) => s.job === nextJob && !s.isPassive);
+    for (const sk of jobSkills) {
+      if (!rp.state.learnedSkills[sk.id]) {
+        rp.state.learnedSkills[sk.id] = 1;
+      }
+    }
+    rp.state.hotbar[0] = jobSkills[0] ? `skill:${jobSkills[0].id}` : 'skill:first_aid';
+    rp.state.hotbar[1] = jobSkills[1] ? `skill:${jobSkills[1].id}` : rp.state.hotbar[1];
+    if (jobSkills[2]) rp.state.hotbar[2] = `skill:${jobSkills[2].id}`;
+
+    // Give a small celebratory job bonus + starter weapon!
+    rp.state.skillPoints += 2;
+    const hasWeapon =
+      rp.state.equipment.weapon === jobDef.starterWeapon ||
+      rp.state.inventory.some((i) => i.itemId === jobDef.starterWeapon);
+    if (!hasWeapon) {
+      this.addItemToInventory(rp.state, jobDef.starterWeapon, 1);
+      this.equipItem(rp, jobDef.starterWeapon);
+    }
+
+    this.recomputeStats(rp);
+    rp.state.hp = rp.state.derived.maxHp;
+    rp.state.sp = rp.state.derived.maxSp;
+    this.emitCombatEvent({
+      type: 'levelup',
+      mapId: rp.state.mapId,
+      targetId: rp.state.id,
+      x: rp.state.x,
+      y: rp.state.y,
+      label: `👑 JOB: ${jobDef.name}!`,
+      isPlayerTarget: true,
+    });
+    this.broadcastSystem(`🎉 ${rp.state.name} completed their Job Trial and became a ${jobDef.name}!`);
+    this.store.savePlayer(rp.state);
+    this.syncSelf(rp);
   }
 
   public handleRespawn(socketId: string): void {
