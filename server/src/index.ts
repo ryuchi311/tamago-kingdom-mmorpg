@@ -19,6 +19,12 @@ app.get('/api/health', (_req, res) => {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: '*' },
+  pingInterval: 25000,
+  pingTimeout: 120000,
+  connectionStateRecovery: {
+    maxDisconnectionDuration: 60 * 60 * 1000, // 1 hour session recovery
+    skipMiddlewares: true,
+  },
 });
 
 const store = new CharacterStore();
@@ -32,6 +38,9 @@ const world = new GameWorld(store, {
   },
   emitAll: (event, payload) => {
     io.emit(event, payload);
+  },
+  disconnectSocket: (socketId) => {
+    io.sockets.sockets.get(socketId)?.disconnect(true);
   },
 });
 

@@ -49,15 +49,31 @@ export interface NetworkHandlers {
 
 export class GameNetwork {
   private socket: Socket;
+  private lastJoin: { name: string; starterJob: JobId; pin?: string } | null = null;
+  private timedOut = false;
 
   constructor(private handlers: NetworkHandlers) {
     const url = window.location.origin;
     this.socket = io(url, {
       transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
     });
 
-    this.socket.on('connect', () => this.handlers.onConnect?.());
+    this.socket.on('connect', () => {
+      this.handlers.onConnect?.();
+      // Auto-rejoin seamlessly if mobile screen locked or network blipped within the 1-hour session
+      if (this.lastJoin && !this.timedOut && !this.socket.recovered) {
+        this.socket.emit('player:join', this.lastJoin);
+      }
+    });
     this.socket.on('disconnect', () => this.handlers.onDisconnect?.());
+    this.socket.on('session:timeout', () => {
+      this.timedOut = true;
+      this.lastJoin = null;
+    });
     this.socket.on('world:init', (d: WorldInitPayload) => this.handlers.onWorldInit?.(d));
     this.socket.on('world:map_changed', (d: WorldInitPayload) => this.handlers.onMapChanged?.(d));
     this.socket.on('world:snapshot', (d: WorldSnapshotPayload) => this.handlers.onSnapshot?.(d));
@@ -75,6 +91,8 @@ export class GameNetwork {
   }
 
   public join(name: string, starterJob: JobId, pin?: string): void {
+    this.timedOut = false;
+    this.lastJoin = { name, starterJob, pin };
     this.socket.emit('player:join', { name, starterJob, pin });
   }
 

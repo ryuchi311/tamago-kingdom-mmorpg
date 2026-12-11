@@ -56,6 +56,7 @@ interface RuntimePlayer {
   } | null;
   lastRegenTime: number;
   lastPortalTime: number;
+  lastActivityAt: number;
 }
 
 interface PendingTelegraph {
@@ -91,7 +92,10 @@ export interface WorldCallbacks {
   emitToSocket: (socketId: string, event: string, payload: unknown) => void;
   emitToMap: (mapId: MapId, event: string, payload: unknown) => void;
   emitAll: (event: string, payload: unknown) => void;
+  disconnectSocket?: (socketId: string) => void;
 }
+
+const IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour inactivity timeout
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -369,6 +373,7 @@ export class GameWorld {
       pendingCast: null,
       lastRegenTime: Date.now(),
       lastPortalTime: Date.now(),
+      lastActivityAt: Date.now(),
     };
 
     this.players.set(socketId, rp);
@@ -451,6 +456,7 @@ export class GameWorld {
   public handleMoveTo(socketId: string, x: number, y: number): void {
     const rp = this.players.get(socketId);
     if (!rp || rp.state.hp <= 0) return;
+    rp.lastActivityAt = Date.now();
     const map = MAPS[rp.state.mapId];
     rp.state.sitting = false;
     rp.moveInput = null;
@@ -464,6 +470,7 @@ export class GameWorld {
   public handleMoveDir(socketId: string, dx: number, dy: number): void {
     const rp = this.players.get(socketId);
     if (!rp || rp.state.hp <= 0) return;
+    rp.lastActivityAt = Date.now();
     if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
       rp.moveInput = null;
       rp.state.targetX = rp.state.x;
@@ -494,6 +501,7 @@ export class GameWorld {
   public handleAttackMonster(socketId: string, monsterUid: string): void {
     const rp = this.players.get(socketId);
     if (!rp || rp.state.hp <= 0) return;
+    rp.lastActivityAt = Date.now();
     const m = this.monsters.get(monsterUid);
     if (!m || m.mapId !== rp.state.mapId || m.state === 'dead') return;
     rp.state.sitting = false;
@@ -535,6 +543,7 @@ export class GameWorld {
   public handleCastSkill(socketId: string, skillId: string, targetUid: string | null): void {
     const rp = this.players.get(socketId);
     if (!rp || rp.state.hp <= 0) return;
+    rp.lastActivityAt = Date.now();
     const skill = SKILLS[skillId];
     if (!skill || skill.isPassive) return;
     if (!rp.state.learnedSkills[skillId]) {
@@ -1712,6 +1721,7 @@ export class GameWorld {
   public handleChat(socketId: string, text: string, channel: 'local' | 'world' = 'world'): void {
     const rp = this.players.get(socketId);
     if (!rp) return;
+    rp.lastActivityAt = Date.now();
     const clean = text.trim().slice(0, 140);
     if (!clean) return;
     const msg: ChatMessage = {
@@ -1835,7 +1845,18 @@ export class GameWorld {
     this.lastTickTime = now;
     this.tickCount++;
 
-    // 1. Update players
+    // 1. Update players (and check 1-hour idle session timeout every ~5s)
+    if (this.tickCount % 150 === 0) {
+      for (const [sid, rp] of this.players.entries()) {
+        if (now - rp.lastActivityAt >= IDLE_TIMEOUT_MS) {
+          this.sendNotice(rp, '⏱️ Session ended after 1 hour of inactivity. Your progress has been saved!');
+          this.cb.emitToSocket(sid, 'session:timeout', { reason: 'idle_1hr' });
+          this.removePlayer(sid);
+          this.cb.disconnectSocket?.(sid);
+        }
+      }
+    }
+
     for (const rp of this.players.values()) {
       const s = rp.state;
 
